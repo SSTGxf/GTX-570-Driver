@@ -10,7 +10,7 @@ To replace NVIDIA's drivers it has to live in the kernel. A user-space layer can
 
 ## What it does
 
-- **Feature level translation.** Reports FL 12.0, 12.1, 11.1, and 11.2 to the game while the hardware is FL 11.0. Maps D3D12 feature queries to their D3D11 equivalents. The GPU hardware does not report the feature level, the driver and registry keys do, so the driver can spoof it and do the translation.
+- **Feature level translation.** Reports FL 12.0, 12.1, 11.1, to the game while the hardware is FL 11.0. Maps D3D12 feature queries to their D3D11 equivalents. The GPU hardware does not report the feature level, the driver and registry keys do, so the driver can spoof it and do the translation.
 - **Shader translation.** Translates D3D12 shaders (SM 6.x) down to SM 5.0 DXBC the Fermi hardware accepts, including working around typed UAV formats Fermi rejects (for example R32G32_UINT).
 - **Resource and memory management.** Owns GPU memory allocation, command buffer submission, and resource mapping in the kernel, with the 1.25 GB VRAM budget and mip cap.
 - **Software ray tracing.** Translates ray tracing calls into compute dispatches on the 570's CUDA cores. It is slow, there are no dedicated RT cores, but it lets a game that requires RT launch instead of refusing to run.
