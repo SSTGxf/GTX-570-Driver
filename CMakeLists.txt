@@ -1,9 +1,11 @@
 # GTX-570-Driver
 #
-# A clean-room DX12 to DX11 translation layer for the GTX 570 (Fermi).
-# Builds a static library from src/fl.cpp. C++20. Windows is the
-# deployment target, the translation layer runs between the game and the
-# D3D11 runtime on Windows. The feature level core itself is plain C++
+# A clean-room kernel-mode graphics driver (WDDM) for the GTX 570 (Fermi),
+# replacing NVIDIA's drivers. Builds a static library from src/fl.cpp,
+# the feature level translation core, which is the spec for the kernel
+# implementation. C++20. Windows is the deployment target. The kernel
+# driver itself needs the Windows Driver Kit (WDK) and a separate driver
+# build, which is not set up yet. The feature level core is plain C++
 # with no platform dependency, so a Linux build is allowed for smoke
 # testing only and prints a warning.
 
