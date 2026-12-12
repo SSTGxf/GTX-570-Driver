@@ -5,7 +5,7 @@
 
 typedef struct {
     FERROX_RANGE ranges[FERROX_MAX_RANGES];
-    unsigned count;
+    unsigned count, device;
 } FX_RESOURCES;
 
 static IO_COMPLETION_ROUTINE BusQueryComplete;
@@ -118,6 +118,7 @@ static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RE
         !ferrox_d0((const UCHAR *)&pci, bytes, pci.u.type0.CapabilitiesPtr))
         return STATUS_DEVICE_NOT_READY;
 
+    out->device = pci.DeviceID;
     bar = pci.u.type0.BaseAddresses[0];
     if (!bar || (bar & (PAGE_SIZE - 1))) return STATUS_DEVICE_CONFIGURATION_ERROR;
     status = TranslatePage(pdo, bar, &cpu);

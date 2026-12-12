@@ -4,8 +4,10 @@ Built for forgotten silicon.
 
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
 
-## v0.4.2 development
+## v0.4.3 development
 [Display-only diagnostic](kernel/display) for x64 Windows 10 build 19041 or later. See [build and recovery gates](docs/BRINGUP.md). The miniport intentionally refuses start even on a matching GF110.
+
+[Safety review](docs/SAFETY.md) covers bus translation, diagnostic POST mapping, board ROM parsing and the monitor cache. No live DDC, HPD or framebuffer writes.
 
 ## v0.3 hardware research
 Added a standalone [read-only KMDF PCI probe](kernel/probe/README.md). It is not a WDDM driver, has no INF, and intentionally refuses successful device start. No hardware testing has occurred.

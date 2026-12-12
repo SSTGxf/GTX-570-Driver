@@ -1,7 +1,10 @@
+#define DXGKDDI_INTERFACE_VERSION 0x300E /* WDDM 1.2 structure layouts */
 #include <ntddk.h>
 #include <dispmprt.h>
 #include "hal.h"
 #include "post.h"
+#include "../../include/gtx570/topology.h"
+C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WIN8);
 #include "../../include/gtx570/lifecycle.h"
 
 typedef struct {
@@ -10,6 +13,8 @@ typedef struct {
     KMUTEX mutex;
     FX_PHASE phase;
     POST_DISPLAY display;
+    FX_TOPOLOGY topology;
+    FX_EDID scratch;
 } ADAPTER;
 
 // Dxgkrnl owns callback admission until Remove. Drain admitted operations
@@ -26,6 +31,15 @@ static VOID Leave(ADAPTER *a)
 {
     KeReleaseMutex(&a->mutex, FALSE);
     ExReleaseRundownProtection(&a->lifetime);
+}
+
+#include "monitor.h"
+
+static VOID InvalidateDisplay(ADAPTER *a)
+{
+    DropPost(&a->display);
+    RtlZeroMemory(&a->topology, sizeof(a->topology));
+    RtlZeroMemory(&a->scratch, sizeof(a->scratch));
 }
 
 static NTSTATUS Add(PDEVICE_OBJECT pdo, PVOID *context)
@@ -56,8 +70,16 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         return STATUS_INVALID_DEVICE_STATE;
     if (fx_transition(&a->phase, FxBegin)) {
         status = IdentifyAdapter(dx, a->pdo, &resources);
-        if (NT_SUCCESS(status)) status = AcquirePost(&a->display, dx, &resources);
-        DropPost(&a->display);
+        if (NT_SUCCESS(status)) {
+            DiscoverOutputs(a, dx, resources.device);
+            status = AcquirePost(&a->display, dx, &resources);
+            if (NT_SUCCESS(status)) {
+                a->topology.sourceWidth = a->display.info.Width;
+                a->topology.sourceHeight = a->display.info.Height;
+                a->topology.firmwareTarget = a->display.info.TargetId;
+            }
+        }
+        InvalidateDisplay(a);
         // No display start until the remaining VidPN and present contracts exist.
         if (NT_SUCCESS(status)) status = STATUS_NOT_SUPPORTED;
         fx_transition(&a->phase, FxFail);
@@ -72,7 +94,7 @@ static NTSTATUS Stop(PVOID context)
     int stopped;
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
     stopped = fx_transition(&a->phase, FxStop);
-    if (stopped) DropPost(&a->display);
+    if (stopped) InvalidateDisplay(a);
     Leave(a);
     return stopped ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
 }
@@ -83,7 +105,7 @@ static NTSTATUS Remove(PVOID context)
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
     ExWaitForRundownProtectionRelease(&a->lifetime);
     fx_transition(&a->phase, FxRemove);
-    DropPost(&a->display);
+    InvalidateDisplay(a);
     ExFreePoolWithTag(a, 'xreF');
     return STATUS_SUCCESS;
 }
@@ -96,7 +118,7 @@ static NTSTATUS Power(PVOID context, ULONG uid, DEVICE_POWER_STATE state, POWER_
     if (uid != DISPLAY_ADAPTER_HW_ID) return STATUS_SUCCESS; // No active child to power.
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
     if (fx_transition(&a->phase, state == PowerDeviceD0 ? FxResume : FxSuspend))
-        DropPost(&a->display);
+        InvalidateDisplay(a);
     Leave(a);
     // Gate access conservatively. No GF110 power programming or resume yet.
     return STATUS_NOT_SUPPORTED;
@@ -123,12 +145,8 @@ static VOID SystemWrite(PVOID ctx, PVOID data, UINT w, UINT h, UINT stride, UINT
 
 #define REJECT(name, ...) static NTSTATUS name(__VA_ARGS__) { return STATUS_NOT_SUPPORTED; }
 REJECT(Io, PVOID ctx, ULONG id, VIDEO_REQUEST_PACKET *packet)
-REJECT(Relations, PVOID ctx, DXGK_CHILD_DESCRIPTOR *list, ULONG size)
-REJECT(Child, PVOID ctx, DXGK_CHILD_STATUS *status, BOOLEAN passive)
-REJECT(Descriptor, PVOID ctx, ULONG id, DXGK_DEVICE_DESCRIPTOR *desc)
 REJECT(SystemEnable, PVOID ctx, UINT id, PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS flags,
     UINT *w, UINT *h, D3DDDIFORMAT *format)
-REJECT(QueryAdapterInfo, HANDLE adapter, const DXGKARG_QUERYADAPTERINFO *args)
 REJECT(SetPointerPosition, HANDLE adapter, const DXGKARG_SETPOINTERPOSITION *args)
 REJECT(SetPointerShape, HANDLE adapter, const DXGKARG_SETPOINTERSHAPE *args)
 REJECT(IsSupportedVidPn, HANDLE adapter, DXGKARG_ISSUPPORTEDVIDPN *args)
@@ -137,7 +155,6 @@ REJECT(EnumVidPnCofuncModality, HANDLE adapter, const DXGKARG_ENUMVIDPNCOFUNCMOD
 REJECT(SetVidPnSourceVisibility, HANDLE adapter, const DXGKARG_SETVIDPNSOURCEVISIBILITY *args)
 REJECT(CommitVidPn, HANDLE adapter, const DXGKARG_COMMITVIDPN *args)
 REJECT(UpdateActiveVidPnPresentPath, HANDLE adapter, const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH *args)
-REJECT(RecommendMonitorModes, HANDLE adapter, const DXGKARG_RECOMMENDMONITORMODES *args)
 REJECT(QueryVidPnHWCapability, HANDLE adapter, DXGKARG_QUERYVIDPNHWCAPABILITY *args)
 REJECT(PresentDisplayOnly, HANDLE adapter, const DXGKARG_PRESENT_DISPLAYONLY *args)
 #pragma warning(pop)
