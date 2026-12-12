@@ -1,51 +1,83 @@
 #include <ntddk.h>
 #include <dispmprt.h>
 #include "hal.h"
+#include "../../include/gtx570/lifecycle.h"
 
 typedef struct {
-    PDEVICE_OBJECT pdo; // Borrowed for the lifetime of the Dxgkrnl adapter.
-    volatile LONG busy;
-    volatile LONG suspended;
+    PDEVICE_OBJECT pdo; // Borrowed until Remove.
+    EX_RUNDOWN_REF lifetime;
+    KMUTEX mutex;
+    FX_PHASE phase;
 } ADAPTER;
+
+// Dxgkrnl owns callback admission until Remove. Drain admitted operations
+// before freeing the nonpaged context. No queued work or callback retention.
+static BOOLEAN Enter(ADAPTER *a)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !ExAcquireRundownProtection(&a->lifetime))
+        return FALSE;
+    KeWaitForSingleObject(&a->mutex, Executive, KernelMode, FALSE, NULL);
+    return TRUE;
+}
+
+static VOID Leave(ADAPTER *a)
+{
+    KeReleaseMutex(&a->mutex, FALSE);
+    ExReleaseRundownProtection(&a->lifetime);
+}
 
 static NTSTATUS Add(PDEVICE_OBJECT pdo, PVOID *context)
 {
     ADAPTER *a;
     *context = NULL;
+    if (!pdo || KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
     a = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*a), 'xreF');
     if (!a) return STATUS_INSUFFICIENT_RESOURCES;
     a->pdo = pdo;
+    ExInitializeRundownProtection(&a->lifetime);
+    KeInitializeMutex(&a->mutex, 0);
+    a->phase = FxAdded;
     *context = a;
     return STATUS_SUCCESS;
 }
 
-// Dxgkrnl serializes PnP teardown. No async work or retained mapping.
 static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
     DXGKRNL_INTERFACE *dx, ULONG *views, ULONG *children)
 {
     ADAPTER *a = context;
-    NTSTATUS status;
+    FX_RESOURCES resources;
+    NTSTATUS status = STATUS_INVALID_DEVICE_STATE;
     UNREFERENCED_PARAMETER(start);
     *views = *children = 0;
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !dx->DxgkCbReadDeviceSpace ||
-        !dx->DxgkCbGetDeviceInformation) return STATUS_INVALID_DEVICE_STATE;
-    if (InterlockedCompareExchange(&a->busy, 1, 0)) return STATUS_DEVICE_BUSY;
-    status = a->suspended ? STATUS_DEVICE_NOT_READY : IdentifyAdapter(dx, a->pdo);
-    InterlockedExchange(&a->busy, 0);
-    // No scanout ownership, VidPN or presentation yet.
-    return NT_SUCCESS(status) ? STATUS_NOT_SUPPORTED : status;
+    if (!dx || dx->Size < RTL_SIZEOF_THROUGH_FIELD(DXGKRNL_INTERFACE, DxgkCbReadDeviceSpace) ||
+        !dx->DxgkCbReadDeviceSpace || !dx->DxgkCbGetDeviceInformation || !Enter(a))
+        return STATUS_INVALID_DEVICE_STATE;
+    if (fx_transition(&a->phase, FxBegin)) {
+        status = IdentifyAdapter(dx, a->pdo, &resources);
+        // No display start until the remaining VidPN and present contracts exist.
+        if (NT_SUCCESS(status)) status = STATUS_NOT_SUPPORTED;
+        fx_transition(&a->phase, FxFail);
+    }
+    Leave(a);
+    return status;
 }
 
 static NTSTATUS Stop(PVOID context)
 {
     ADAPTER *a = context;
-    return a->busy ? STATUS_DEVICE_BUSY : STATUS_SUCCESS;
+    int stopped;
+    if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
+    stopped = fx_transition(&a->phase, FxStop);
+    Leave(a);
+    return stopped ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
 }
 
 static NTSTATUS Remove(PVOID context)
 {
     ADAPTER *a = context;
-    if (InterlockedCompareExchange(&a->busy, 1, 0)) return STATUS_DEVICE_BUSY;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    ExWaitForRundownProtectionRelease(&a->lifetime);
+    fx_transition(&a->phase, FxRemove);
     ExFreePoolWithTag(a, 'xreF');
     return STATUS_SUCCESS;
 }
@@ -54,12 +86,12 @@ static NTSTATUS Power(PVOID context, ULONG uid, DEVICE_POWER_STATE state, POWER_
 {
     ADAPTER *a = context;
     UNREFERENCED_PARAMETER(action);
-    if (uid != DISPLAY_ADAPTER_HW_ID || state < PowerDeviceD0 || state > PowerDeviceD3)
-        return STATUS_NOT_SUPPORTED;
-    if (InterlockedCompareExchange(&a->busy, 1, 0)) return STATUS_DEVICE_BUSY;
-    a->suspended = state != PowerDeviceD0;
-    InterlockedExchange(&a->busy, 0);
-    // This diagnostic never programs power or saves hardware state.
+    if (state < PowerDeviceD0 || state > PowerDeviceD3) return STATUS_INVALID_PARAMETER;
+    if (uid != DISPLAY_ADAPTER_HW_ID) return STATUS_SUCCESS; // No active child to power.
+    if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
+    fx_transition(&a->phase, state == PowerDeviceD0 ? FxResume : FxSuspend);
+    Leave(a);
+    // Gate access conservatively. No GF110 power programming or resume yet.
     return STATUS_NOT_SUPPORTED;
 }
 

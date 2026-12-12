@@ -1,0 +1,13 @@
+# Display miniport review
+
+## 0.4.1
+
+The previous HAL compared a PCI configuration BAR directly to CPU physical addresses. [Raw and translated assignments](https://learn.microsoft.com/windows-hardware/drivers/kernel/mapping-bus-relative-addresses-to-virtual-addresses) can differ. Dxgkrnl gives the miniport only the translated list. Matching by descriptor order, firmware boot configuration or BAR size alone is insufficient.
+
+At PASSIVE_LEVEL, request [BUS_INTERFACE_STANDARD](https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/ns-wdm-_bus_interface_standard) from the adapter's stack via [IRP_MN_QUERY_INTERFACE](https://learn.microsoft.com/windows-hardware/drivers/kernel/irp-mn-query-interface). Use [TranslateBusAddress](https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/nc-wdm-translate_bus_address) for exactly the first 4 KiB. Require memory space on return and match its CPU address against the start of one exclusive, non-prefetchable translated range. Fail on ambiguity, unsupported layouts, aliases, inconsistent sizes or missing translation. Never substitute the bus address on failure. No BAR sizing writes. The standalone KMDF experiment has separate raw/translated lists and is outside the display package.
+
+Source of PCI constants and offsets is the WDK wdm.h PCI_COMMON_CONFIG, PCI_CAPABILITIES_HEADER and PCI_PM_CAPABILITY layout. Require NVIDIA VGA type zero, memory decoding and a bounded conventional capability walk with one D0 PMCSR. The first page is read-only and uncached. Only BOOT0 is read and the mapping is released before chipset evaluation.
+
+The former busy flag allowed removal to fail instead of draining active operations. The new nonpaged context uses rundown protection and a passive mutex for start, stop and power. Remove closes admission and drains users before freeing. Dxgkrnl must still honor callback lifetime. No delayed work, retained interface, interrupts, DMA or reset writes. Stop is idempotent. Suspend gates new probes until a D0 notification and fresh PCI checks. The power DDI cannot actually restore GPU state. Reset, system display and interrupt callbacks never access adapter memory. Views and children stay zero on failed start.
+
+Tests cover arithmetic, simulated resource lists, PCI capability chains and lifecycle logic. Lab checks remain for interface availability, reentrancy and completion under PnP, real resource flags, removal during MMIO and power sequencing. No software check can exclude surprise device loss between the config read and BOOT0. Run Driver Verifier and debugger checks only in a separately authorized isolated lab.
