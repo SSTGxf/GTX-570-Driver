@@ -40,8 +40,10 @@ int main(int argc,char **argv)
             std::cout<<" PCI-device=0x"<<std::hex<<t.x<<" BOOT0=0x"<<t.y<<std::dec;
         if(t.event==4 && t.status==0)
             std::cout<<" POST="<<t.x<<"x"<<t.y;
-        if(t.event==5 && t.status==0xc00000bbu)
-            std::cout<<" [expected diagnostic refusal if identification and POST passed]";
+        if(t.event==5) {
+            std::cout<<" verified-gates=0x"<<std::hex<<t.x<<" missing-gates=0x"<<t.y<<std::dec;
+            if(t.status==0xc00000bbu) std::cout<<" [diagnostic refusal or unsupported hardware]";
+        }
         if(t.event==7) std::cout<<" requested-power-state="<<t.x;
         std::cout<<'\n'<<std::flush;
     }
