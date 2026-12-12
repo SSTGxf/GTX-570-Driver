@@ -1,0 +1,54 @@
+#include "gtx570/trace_reader.hpp"
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <string>
+
+int main(int argc,char **argv)
+{
+    if(argc>2) {std::cerr<<"Usage: ferrox-monitor [debugger-log.txt|-]\n";return 2;}
+    std::ifstream file;
+    std::istream *input=&std::cin;
+    if(argc==2 && std::string(argv[1])!="-") {
+        file.open(argv[1]);if(!file){std::cerr<<"Cannot open log\n";return 2;}
+        input=&file;
+    }
+    std::map<std::uint32_t,std::uint64_t> seen;
+    std::string line;
+    unsigned long long valid=0,missing=0,malformed=0;
+    while(std::getline(*input,line)) {
+        ferrox::TraceLine t{};
+        if(!ferrox::parse_trace(line,t)) {
+            if(line.find("FerroxTrace ")!=std::string::npos) ++malformed;
+            continue;
+        }
+        auto &last=seen[t.id];
+        const auto order=ferrox::trace_order(last,t.seq);
+        if(order==ferrox::TraceOrder::stale) {
+            std::cerr<<"Duplicate/out-of-order record adapter "<<t.id<<" seq "<<t.seq<<"\n";
+            continue;
+        }
+        if(order==ferrox::TraceOrder::gap) {
+            ++missing;std::cerr<<"Missing trace records adapter "<<t.id<<" before "<<t.seq<<"\n";
+        }
+        last=t.seq;++valid;
+        std::cout<<"adapter="<<t.id<<" seq="<<t.seq<<" "<<ferrox::event_name(t.event)
+                 <<" status=0x"<<std::hex<<std::setw(8)<<std::setfill('0')<<t.status
+                 <<std::dec<<" phase="<<t.phase<<" reset="<<t.reset;
+        if(t.event==3 && t.status==0)
+            std::cout<<" PCI-device=0x"<<std::hex<<t.x<<" BOOT0=0x"<<t.y<<std::dec;
+        if(t.event==4 && t.status==0)
+            std::cout<<" POST="<<t.x<<"x"<<t.y;
+        if(t.event==5) {
+            std::cout<<" verified-gates=0x"<<std::hex<<t.x<<" missing-gates=0x"<<t.y<<std::dec;
+            if(t.status==0xc00000bbu) std::cout<<" [diagnostic refusal or unsupported hardware]";
+        }
+        if(t.event==7) std::cout<<" requested-power-state="<<t.x;
+        std::cout<<'\n'<<std::flush;
+    }
+    if(input->bad()) {std::cerr<<"Input read failure\n";return 2;}
+    std::cerr<<"Records="<<valid<<" sequence-gaps="<<missing<<" malformed="<<malformed
+             <<"\nTemperature, clocks, VRAM, fan, power and utilization: unavailable.\n";
+    return valid?0:1;
+}

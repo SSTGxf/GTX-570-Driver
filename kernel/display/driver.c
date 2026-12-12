@@ -6,17 +6,36 @@
 #include "../../include/gtx570/ddc.h"
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WIN8);
 #include "../../include/gtx570/lifecycle.h"
+#include "../../include/gtx570/recovery.h"
+#include "../../include/gtx570/telemetry.h"
+#include "../../include/gtx570/display_gate.h"
 
 typedef struct {
     PDEVICE_OBJECT pdo; // Borrowed until Remove.
     EX_RUNDOWN_REF lifetime;
     KMUTEX mutex;
     FX_PHASE phase;
+    volatile LONG resetRequested;
+    ULONG traceId;
+    FX_TRACE trace;
     POST_DISPLAY display;
     FX_TOPOLOGY topology;
-    FX_DDC ddc; // Zeroed by ExAllocatePool2 until board validation.
+    FX_DDC ddc; // No hardware callbacks until board validation.
     FX_EDID scratch;
 } ADAPTER;
+
+static volatile LONG NextTraceId;
+
+/* Passive-level only, serialized by the adapter mutex or exclusive lifetime.
+ * Fixed schema for debugger capture, no pointers, no extra MMIO. */
+static VOID FerroxRecordTrace(ADAPTER *a, FX_TRACE_EVENT event, NTSTATUS status, ULONG x, ULONG y)
+{
+    fx_trace_record(&a->trace,event,(unsigned)status);
+    DbgPrintEx(DPFLTR_IHVVIDEO_ID,DPFLTR_INFO_LEVEL,
+        "FerroxTrace v=1 id=%u seq=%I64u event=%u status=%08x phase=%u reset=%u x=%u y=%u\n",
+        a->traceId,a->trace.count,(UINT)event,(UINT)status,(UINT)a->phase,
+        (UINT)InterlockedCompareExchange(&a->resetRequested,0,0),x,y);
+}
 
 // Dxgkrnl owns callback admission until Remove. Drain admitted operations
 // before freeing the nonpaged context. No queued work or callback retention.
@@ -35,11 +54,41 @@ static VOID Leave(ADAPTER *a)
 }
 
 #include "monitor.h"
+#include "../../include/gtx570/vidpn.h"
+#include "../../include/gtx570/present.h"
+
+/* The empty VidPN is always supported. Until a live route is validated
+ * no nonempty VidPN may be accepted, including a firmware-looking ID. */
+static NTSTATUS IsSupportedVidPn(HANDLE context, DXGKARG_ISSUPPORTEDVIDPN *args)
+{
+    UNREFERENCED_PARAMETER(context);
+    if (!args) return STATUS_INVALID_PARAMETER;
+    args->IsVidPnSupported = (BOOLEAN)(args->hDesiredVidPn == 0 &&
+        fx_path_supported(NULL, NULL, 0));
+    return STATUS_SUCCESS;
+}
+
+/* Validate the DDI envelope without dereferencing OS source or lists.
+ * No operational shadow, MDL or writable scanout exists yet. */
+static NTSTATUS PresentDisplayOnly(HANDLE context, const DXGKARG_PRESENT_DISPLAYONLY *args)
+{
+    ADAPTER *a = context;
+    if (!args || args->VidPnSourceId != 0 || !args->pSource ||
+        args->BytesPerPixel != 4 || args->Pitch <= 0 ||
+        ((ULONG)args->Pitch & 3u) ||
+        args->NumMoves > FX_PRESENT_RECT_LIMIT || args->NumDirtyRects > FX_PRESENT_RECT_LIMIT ||
+        (args->NumMoves && !args->pMoves) || (args->NumDirtyRects && !args->pDirtyRect))
+        return STATUS_INVALID_PARAMETER;
+    if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
+    Leave(a);
+    return STATUS_DEVICE_NOT_READY;
+}
 
 static VOID InvalidateDisplay(ADAPTER *a)
 {
     DropPost(&a->display);
     RtlZeroMemory(&a->topology, sizeof(a->topology));
+    RtlZeroMemory(&a->ddc, sizeof(a->ddc));
     RtlZeroMemory(&a->scratch, sizeof(a->scratch));
 }
 
@@ -54,6 +103,8 @@ static NTSTATUS Add(PDEVICE_OBJECT pdo, PVOID *context)
     ExInitializeRundownProtection(&a->lifetime);
     KeInitializeMutex(&a->mutex, 0);
     a->phase = FxAdded;
+    a->traceId = (ULONG)InterlockedIncrement(&NextTraceId);
+    FerroxRecordTrace(a,FxTraceAdd,STATUS_SUCCESS,0,0);
     *context = a;
     return STATUS_SUCCESS;
 }
@@ -63,18 +114,29 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
 {
     ADAPTER *a = context;
     FX_RESOURCES resources;
+    unsigned verified = 0;
     NTSTATUS status = STATUS_INVALID_DEVICE_STATE;
     UNREFERENCED_PARAMETER(start);
     *views = *children = 0;
     if (!dx || dx->Size < RTL_SIZEOF_THROUGH_FIELD(DXGKRNL_INTERFACE, DxgkCbReadDeviceSpace) ||
         !dx->DxgkCbReadDeviceSpace || !dx->DxgkCbGetDeviceInformation || !Enter(a))
         return STATUS_INVALID_DEVICE_STATE;
+    if (!fx_recovery_allows_access(InterlockedCompareExchange(&a->resetRequested, 0, 0))) {
+        Leave(a);
+        return STATUS_DEVICE_NOT_READY;
+    }
     if (fx_transition(&a->phase, FxBegin)) {
+        RtlZeroMemory(&resources,sizeof(resources));
+        FerroxRecordTrace(a,FxTraceStart,STATUS_SUCCESS,0,0);
         status = IdentifyAdapter(dx, a->pdo, &resources);
+        FerroxRecordTrace(a,FxTraceIdentify,status,resources.device,resources.boot0);
         if (NT_SUCCESS(status)) {
+            verified |= FxGateIdentity;
             DiscoverOutputs(a, dx, resources.device);
             status = AcquirePost(&a->display, dx, &resources);
+            FerroxRecordTrace(a,FxTracePost,status,a->display.info.Width,a->display.info.Height);
             if (NT_SUCCESS(status)) {
+                verified |= FxGatePost;
                 a->topology.sourceWidth = a->display.info.Width;
                 a->topology.sourceHeight = a->display.info.Height;
                 a->topology.firmwareTarget = a->display.info.TargetId;
@@ -84,6 +146,7 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         // No display start until the remaining VidPN and present contracts exist.
         if (NT_SUCCESS(status)) status = STATUS_NOT_SUPPORTED;
         fx_transition(&a->phase, FxFail);
+        FerroxRecordTrace(a,FxTraceStartResult,status,verified,fx_display_missing(verified));
     }
     Leave(a);
     return status;
@@ -96,6 +159,7 @@ static NTSTATUS Stop(PVOID context)
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
     stopped = fx_transition(&a->phase, FxStop);
     if (stopped) InvalidateDisplay(a);
+    FerroxRecordTrace(a,FxTraceStop,stopped ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE,0,0);
     Leave(a);
     return stopped ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
 }
@@ -107,6 +171,7 @@ static NTSTATUS Remove(PVOID context)
     ExWaitForRundownProtectionRelease(&a->lifetime);
     fx_transition(&a->phase, FxRemove);
     InvalidateDisplay(a);
+    FerroxRecordTrace(a,FxTraceRemove,STATUS_SUCCESS,0,0);
     ExFreePoolWithTag(a, 'xreF');
     return STATUS_SUCCESS;
 }
@@ -120,6 +185,7 @@ static NTSTATUS Power(PVOID context, ULONG uid, DEVICE_POWER_STATE state, POWER_
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
     if (fx_transition(&a->phase, state == PowerDeviceD0 ? FxResume : FxSuspend))
         InvalidateDisplay(a);
+    FerroxRecordTrace(a,FxTracePower,STATUS_NOT_SUPPORTED,(ULONG)state,0);
     Leave(a);
     // Gate access conservatively. No GF110 power programming or resume yet.
     return STATUS_NOT_SUPPORTED;
@@ -138,7 +204,13 @@ static NTSTATUS ReleaseDisplay(PVOID context, UINT target, DXGK_DISPLAY_INFORMAT
 // These high-IRQL paths must never touch pageable memory or adapter state.
 #pragma warning(push)
 #pragma warning(disable:4100)
-static VOID Reset(PVOID context) {}
+static VOID Reset(PVOID context)
+{
+    ADAPTER *a = context;
+    /* Nonpaged context, no wait, no MMIO and no claimed hardware reset.
+     * Dxgkrnl must keep the adapter context alive for this callback. */
+    InterlockedExchange(&a->resetRequested, 1);
+}
 static VOID Unload(VOID) {}
 static BOOLEAN Interrupt(PVOID context, ULONG number) { return FALSE; }
 static VOID Dpc(PVOID context) {}
@@ -150,14 +222,12 @@ REJECT(SystemEnable, PVOID ctx, UINT id, PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS fl
     UINT *w, UINT *h, D3DDDIFORMAT *format)
 REJECT(SetPointerPosition, HANDLE adapter, const DXGKARG_SETPOINTERPOSITION *args)
 REJECT(SetPointerShape, HANDLE adapter, const DXGKARG_SETPOINTERSHAPE *args)
-REJECT(IsSupportedVidPn, HANDLE adapter, DXGKARG_ISSUPPORTEDVIDPN *args)
 REJECT(RecommendFunctionalVidPn, HANDLE adapter, const DXGKARG_RECOMMENDFUNCTIONALVIDPN *args)
 REJECT(EnumVidPnCofuncModality, HANDLE adapter, const DXGKARG_ENUMVIDPNCOFUNCMODALITY *args)
 REJECT(SetVidPnSourceVisibility, HANDLE adapter, const DXGKARG_SETVIDPNSOURCEVISIBILITY *args)
 REJECT(CommitVidPn, HANDLE adapter, const DXGKARG_COMMITVIDPN *args)
 REJECT(UpdateActiveVidPnPresentPath, HANDLE adapter, const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH *args)
 REJECT(QueryVidPnHWCapability, HANDLE adapter, DXGKARG_QUERYVIDPNHWCAPABILITY *args)
-REJECT(PresentDisplayOnly, HANDLE adapter, const DXGKARG_PRESENT_DISPLAYONLY *args)
 #pragma warning(pop)
 
 DRIVER_INITIALIZE DriverEntry;
