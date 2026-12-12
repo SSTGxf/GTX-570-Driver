@@ -2,6 +2,9 @@
 
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
 
+## v0.3 hardware research
+Added an uncompiled [read-only KMDF PCI probe](kernel/probe/README.md). It is not a WDDM driver, has no INF, and intentionally refuses successful device start. No hardware testing has occurred.
+
 ## Status
 Research and portable prototype only. No WDDM driver, native GPU command submission, shader code generator, Vulkan ICD, or DXR implementation is operational. No installable driver exists yet.
 
