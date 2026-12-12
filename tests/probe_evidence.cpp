@@ -1,0 +1,31 @@
+#include "gtx570/probe_evidence.hpp"
+#include "check.h"
+int main()
+{
+    using namespace ferrox;
+    auto t=[](unsigned seq,unsigned event,unsigned status=0,unsigned x=0,unsigned y=0) {
+        TraceLine a{};a.id=1;a.seq=seq;a.event=event;a.status=status;a.x=x;a.y=y;return a;
+    };
+    ProbeEvidence e;
+    e.accept(t(1,1));e.accept(t(2,2));e.accept(t(3,3,0,0x1081,0x0c800000));
+    e.accept(t(4,4,0,1920,1080));e.accept(t(5,5,0xc00000bb,3,0x1fc));
+    CHECK(e.verdict==ProbeVerdict::identity_and_post);
+    e.accept(t(6,6));CHECK(e.verdict==ProbeVerdict::identity_and_post);
+    ProbeEvidence noPost;noPost.accept(t(1,1));noPost.accept(t(2,2));
+    noPost.accept(t(3,3,0,0x1086,0x0c800000));
+    noPost.accept(t(4,4,0xc00000a3));noPost.accept(t(5,5,0xc00000a3,1,0x1fe));
+    CHECK(noPost.verdict==ProbeVerdict::identity_only);
+    ProbeEvidence falseId;falseId.accept(t(1,1));falseId.accept(t(2,2));
+    falseId.accept(t(3,3,0,0x1081,0xffffffff));
+    CHECK(falseId.verdict==ProbeVerdict::invalid);
+    ProbeEvidence gap;gap.accept(t(1,1));gap.accept(t(3,3));
+    CHECK(gap.verdict==ProbeVerdict::invalid);
+    ProbeEvidence fail;fail.accept(t(1,1));fail.accept(t(2,2));
+    fail.accept(t(3,3,0xc00000bb));fail.accept(t(4,5,0xc00000bb,0,0x1ff));
+    CHECK(fail.verdict==ProbeVerdict::rejected);
+    ProbeEvidence forged;forged.accept(t(1,1));forged.accept(t(2,2));
+    forged.accept(t(3,3,0,0x1081,0x0c800000));
+    forged.accept(t(4,4,0xc00000a3));forged.accept(t(5,5,0,1,0x1fe));
+    CHECK(forged.verdict==ProbeVerdict::invalid);
+    return 0;
+}

@@ -17,14 +17,14 @@ static NTSTATUS BusQueryComplete(PDEVICE_OBJECT device, PIRP irp, PVOID context)
     return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
-/* Query our own stack synchronously. Keep the event, interface and IRP alive
- * through completion, including a pending lower driver. */
+/* Query the PCI bus-owned PDO directly rather than re-entering our own
+ * top-of-stack PnP path during DxgkDdiStartDevice. PDO is borrowed from
+ * Dxgkrnl for the adapter lifetime. Keep IRP/event live until completion. */
 _IRQL_requires_(PASSIVE_LEVEL)
 static NTSTATUS TranslatePage(PDEVICE_OBJECT pdo, ULONG bar, PHYSICAL_ADDRESS *cpu)
 {
     BUS_INTERFACE_STANDARD bus = {0};
-    PDEVICE_OBJECT top = IoGetAttachedDeviceReference(pdo);
-    PIRP irp = IoAllocateIrp(top->StackSize, FALSE);
+    PIRP irp = IoAllocateIrp(pdo->StackSize, FALSE);
     NTSTATUS status = STATUS_INSUFFICIENT_RESOURCES;
     if (irp) {
         KEVENT done;
@@ -39,7 +39,7 @@ static NTSTATUS TranslatePage(PDEVICE_OBJECT pdo, ULONG bar, PHYSICAL_ADDRESS *c
         sp->Parameters.QueryInterface.InterfaceSpecificData = NULL;
         irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
         IoSetCompletionRoutine(irp, BusQueryComplete, &done, TRUE, TRUE, TRUE);
-        status = IoCallDriver(top, irp);
+        status = IoCallDriver(pdo, irp);
         if (status == STATUS_PENDING)
             KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);
         status = irp->IoStatus.Status;
@@ -58,7 +58,6 @@ static NTSTATUS TranslatePage(PDEVICE_OBJECT pdo, ULONG bar, PHYSICAL_ADDRESS *c
             }
         }
     }
-    ObDereferenceObject(top);
     return status;
 }
 

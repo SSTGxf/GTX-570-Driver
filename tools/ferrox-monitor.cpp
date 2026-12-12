@@ -1,4 +1,4 @@
-#include "gtx570/trace_reader.hpp"
+#include "gtx570/probe_evidence.hpp"
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -15,6 +15,7 @@ int main(int argc,char **argv)
         input=&file;
     }
     std::map<std::uint32_t,std::uint64_t> seen;
+    std::map<std::uint32_t,ferrox::ProbeEvidence> evidence;
     std::string line;
     unsigned long long valid=0,missing=0,malformed=0;
     while(std::getline(*input,line)) {
@@ -23,6 +24,7 @@ int main(int argc,char **argv)
             if(line.find("FerroxTrace ")!=std::string::npos) ++malformed;
             continue;
         }
+        evidence[t.id].accept(t);
         auto &last=seen[t.id];
         const auto order=ferrox::trace_order(last,t.seq);
         if(order==ferrox::TraceOrder::stale) {
@@ -50,5 +52,8 @@ int main(int argc,char **argv)
     if(input->bad()) {std::cerr<<"Input read failure\n";return 2;}
     std::cerr<<"Records="<<valid<<" sequence-gaps="<<missing<<" malformed="<<malformed
              <<"\nTemperature, clocks, VRAM, fan, power and utilization: unavailable.\n";
+    for(const auto &entry:evidence)
+        std::cerr<<"Adapter "<<entry.first<<": "<<ferrox::probe_verdict_name(entry.second.verdict)
+                 <<" (diagnostic evidence only)\n";
     return valid?0:1;
 }

@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=Display
 ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=06/01/2026,0.4.9.0
+DriverVer=06/01/2026,0.5.0.0
 CatalogFile=Ferrox.cat
 PnpLockdown=1
 

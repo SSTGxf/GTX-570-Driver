@@ -19,3 +19,6 @@ Stage with `pnputil /add-driver Ferrox.inf` from package and record the newly pu
 ## Restore immediately
 
 Roll back the target through Device Manager or select the backed-up driver. Identify Ferrox by provider and original filename using `pnputil /enum-drivers`. Remove only its published package with `pnputil /delete-driver oemNN.inf /uninstall`. Restore the original package if needed, reboot and verify both adapters. On boot failure use WinRE, identify the offline Windows volume, inspect `dism /Image:D:\ /Get-Drivers` and remove only the confirmed Ferrox package with `dism /Image:D:\ /Remove-Driver /Driver:oemNN.inf`, substituting the actual drive and number. Restore the image if uncertain. Revert test trust with the snapshot.
+
+## V0.5.0-rc1 evidence capture
+Run `ferrox-monitor.exe capture.txt` on a complete, single-driver-load debugger capture. Its per-adapter diagnostic verdict requires a contiguous Add/Start/Identify/POST/StartResult sequence, matching GF110 identity and coherent gates. Missing POST is a legitimate diagnostic outcome, not desktop qualification. Capture reset or missing events as failures requiring investigation. Preserve raw logs and package hash. No GPU stress test, sensor setup, live scanout or native submission is approved by this procedure.

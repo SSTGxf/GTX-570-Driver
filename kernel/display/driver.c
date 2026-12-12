@@ -121,6 +121,7 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
     unsigned verified = 0;
     NTSTATUS status = STATUS_INVALID_DEVICE_STATE;
     UNREFERENCED_PARAMETER(start);
+    if (!context || !views || !children) return STATUS_INVALID_PARAMETER;
     *views = *children = 0;
     if (!dx || dx->Size < RTL_SIZEOF_THROUGH_FIELD(DXGKRNL_INTERFACE, DxgkCbReadDeviceSpace) ||
         !dx->DxgkCbReadDeviceSpace || !dx->DxgkCbGetDeviceInformation || !Enter(a))
@@ -137,7 +138,11 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         if (NT_SUCCESS(status)) {
             verified |= FxGateIdentity;
             DiscoverOutputs(a, dx, resources.device);
-            status = AcquirePost(&a->display, dx, &resources);
+            /* A reset observed before ownership acquisition cancels it. */
+            if (InterlockedCompareExchange(&a->resetRequested, 0, 0))
+                status = STATUS_DEVICE_NOT_READY;
+            else
+                status = AcquirePost(&a->display, dx, &resources);
             FerroxRecordTrace(a,FxTracePost,status,a->display.info.Width,a->display.info.Height);
             if (NT_SUCCESS(status)) {
                 verified |= FxGatePost;
