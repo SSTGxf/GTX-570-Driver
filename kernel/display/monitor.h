@@ -25,9 +25,11 @@ static VOID DiscoverOutputs(ADAPTER *a, DXGKRNL_INTERFACE *dx, unsigned device)
         unsigned i;
         for (i = 0; i < a->topology.count; ++i) {
             const FX_TARGET *t = &a->topology.targets[i];
+            FX_LINK link = fx_poll_monitor(&a->topology, t->id, &a->ddc, &a->scratch);
             DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_INFO_LEVEL,
-                "Ferrox DCB target=%u connector=%u heads=%x CCB=%u method=%u link unknown\n",
-                t->id, (UINT)t->connector, t->headMask, t->port, t->access);
+                "Ferrox DCB target=%u connector=%u heads=%x CCB=%u method=%u bus=%u HPDmask=%x resolved=%u link=%u\n",
+                t->id, (UINT)t->connector, t->headMask, t->port, t->access,
+                t->bus, t->hpdMask, t->hpdValid, (UINT)link);
         }
     }
     ExFreePoolWithTag(rom, 'breF');

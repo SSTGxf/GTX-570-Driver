@@ -33,6 +33,11 @@ int main()
     FX_EDID e{};
     auto discover=[&] { checksum(b.data(),512); return fx_discover(&t,b.data(),512,0x1081); };
     CHECK(discover() && t.count==2);
+    b[106]=220; b[220]=0x40; b[221]=4; b[222]=1; b[223]=4;
+    b[224]=9; b[225]=7; b[227]=0x20; b[202]=0x10; b[169]=0x72;
+    CHECK(discover() && t.targets[1].hpdValid && t.targets[1].gpio==9);
+    CHECK(t.targets[1].activeHigh && t.targets[1].bus==2 && t.targets[1].speed==7);
+    b[202]=0x30; CHECK(discover() && !t.targets[1].hpdValid);
     CHECK(t.targets[0].connector==FxDvi && t.targets[0].routes==5);
     CHECK(t.targets[1].connector==FxHdmi && t.targets[1].port==1);
     CHECK(!fx_target(&t,2) && !fx_monitor(&t,~0u));

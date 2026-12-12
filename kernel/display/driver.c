@@ -3,7 +3,7 @@
 #include <dispmprt.h>
 #include "hal.h"
 #include "post.h"
-#include "../../include/gtx570/topology.h"
+#include "../../include/gtx570/ddc.h"
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WIN8);
 #include "../../include/gtx570/lifecycle.h"
 
@@ -14,6 +14,7 @@ typedef struct {
     FX_PHASE phase;
     POST_DISPLAY display;
     FX_TOPOLOGY topology;
+    FX_DDC ddc; // Zeroed by ExAllocatePool2 until board validation.
     FX_EDID scratch;
 } ADAPTER;
 
