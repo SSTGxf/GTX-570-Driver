@@ -35,6 +35,7 @@ static VOID Leave(ADAPTER *a)
 
 #include "monitor.h"
 #include "../../include/gtx570/vidpn.h"
+#include "../../include/gtx570/present.h"
 
 /* The empty VidPN is always supported. Until a live route is validated
  * no nonempty VidPN may be accepted, including a firmware-looking ID. */
@@ -45,6 +46,22 @@ static NTSTATUS IsSupportedVidPn(HANDLE context, DXGKARG_ISSUPPORTEDVIDPN *args)
     args->IsVidPnSupported = (BOOLEAN)(args->hDesiredVidPn == 0 &&
         fx_path_supported(NULL, NULL, 0));
     return STATUS_SUCCESS;
+}
+
+/* Validate the DDI envelope without dereferencing OS source or lists.
+ * No operational shadow, MDL or writable scanout exists yet. */
+static NTSTATUS PresentDisplayOnly(HANDLE context, const DXGKARG_PRESENT_DISPLAYONLY *args)
+{
+    ADAPTER *a = context;
+    if (!args || args->VidPnSourceId != 0 || !args->pSource ||
+        args->BytesPerPixel != 4 || args->Pitch <= 0 ||
+        ((ULONG)args->Pitch & 3u) ||
+        args->NumMoves > FX_PRESENT_RECT_LIMIT || args->NumDirtyRects > FX_PRESENT_RECT_LIMIT ||
+        (args->NumMoves && !args->pMoves) || (args->NumDirtyRects && !args->pDirtyRect))
+        return STATUS_INVALID_PARAMETER;
+    if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
+    Leave(a);
+    return STATUS_DEVICE_NOT_READY;
 }
 
 static VOID InvalidateDisplay(ADAPTER *a)
@@ -167,7 +184,6 @@ REJECT(SetVidPnSourceVisibility, HANDLE adapter, const DXGKARG_SETVIDPNSOURCEVIS
 REJECT(CommitVidPn, HANDLE adapter, const DXGKARG_COMMITVIDPN *args)
 REJECT(UpdateActiveVidPnPresentPath, HANDLE adapter, const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH *args)
 REJECT(QueryVidPnHWCapability, HANDLE adapter, DXGKARG_QUERYVIDPNHWCAPABILITY *args)
-REJECT(PresentDisplayOnly, HANDLE adapter, const DXGKARG_PRESENT_DISPLAYONLY *args)
 #pragma warning(pop)
 
 DRIVER_INITIALIZE DriverEntry;
