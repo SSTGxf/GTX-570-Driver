@@ -34,6 +34,18 @@ static VOID Leave(ADAPTER *a)
 }
 
 #include "monitor.h"
+#include "../../include/gtx570/vidpn.h"
+
+/* The empty VidPN is always supported. Until a live route is validated
+ * no nonempty VidPN may be accepted, including a firmware-looking ID. */
+static NTSTATUS IsSupportedVidPn(HANDLE context, DXGKARG_ISSUPPORTEDVIDPN *args)
+{
+    UNREFERENCED_PARAMETER(context);
+    if (!args) return STATUS_INVALID_PARAMETER;
+    args->IsVidPnSupported = (BOOLEAN)(args->hDesiredVidPn == 0 &&
+        fx_path_supported(NULL, NULL, 0));
+    return STATUS_SUCCESS;
+}
 
 static VOID InvalidateDisplay(ADAPTER *a)
 {
@@ -149,7 +161,6 @@ REJECT(SystemEnable, PVOID ctx, UINT id, PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS fl
     UINT *w, UINT *h, D3DDDIFORMAT *format)
 REJECT(SetPointerPosition, HANDLE adapter, const DXGKARG_SETPOINTERPOSITION *args)
 REJECT(SetPointerShape, HANDLE adapter, const DXGKARG_SETPOINTERSHAPE *args)
-REJECT(IsSupportedVidPn, HANDLE adapter, DXGKARG_ISSUPPORTEDVIDPN *args)
 REJECT(RecommendFunctionalVidPn, HANDLE adapter, const DXGKARG_RECOMMENDFUNCTIONALVIDPN *args)
 REJECT(EnumVidPnCofuncModality, HANDLE adapter, const DXGKARG_ENUMVIDPNCOFUNCMODALITY *args)
 REJECT(SetVidPnSourceVisibility, HANDLE adapter, const DXGKARG_SETVIDPNSOURCEVISIBILITY *args)
