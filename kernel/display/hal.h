@@ -5,7 +5,7 @@
 
 typedef struct {
     FERROX_RANGE ranges[FERROX_MAX_RANGES];
-    unsigned count, device;
+    unsigned count, device, boot0;
 } FX_RESOURCES;
 
 static IO_COMPLETION_ROUTINE BusQueryComplete;
@@ -129,6 +129,7 @@ static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RE
     page = MmMapIoSpaceEx(cpu, PAGE_SIZE, PAGE_READONLY | PAGE_NOCACHE);
     if (!page) return STATUS_INSUFFICIENT_RESOURCES;
     boot = READ_REGISTER_ULONG(page);
+    out->boot0 = boot;
     MmUnmapIoSpace((PVOID)page, PAGE_SIZE);
     DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_INFO_LEVEL,
         "Ferrox PCI %04x:%04x BAR0 translated BOOT0=%08lx chipset=%03lx\n",

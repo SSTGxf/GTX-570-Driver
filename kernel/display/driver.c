@@ -7,6 +7,7 @@
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WIN8);
 #include "../../include/gtx570/lifecycle.h"
 #include "../../include/gtx570/recovery.h"
+#include "../../include/gtx570/telemetry.h"
 
 typedef struct {
     PDEVICE_OBJECT pdo; // Borrowed until Remove.
@@ -14,11 +15,26 @@ typedef struct {
     KMUTEX mutex;
     FX_PHASE phase;
     volatile LONG resetRequested;
+    ULONG traceId;
+    FX_TRACE trace;
     POST_DISPLAY display;
     FX_TOPOLOGY topology;
     FX_DDC ddc; // No hardware callbacks until board validation.
     FX_EDID scratch;
 } ADAPTER;
+
+static volatile LONG NextTraceId;
+
+/* Passive-level only, serialized by the adapter mutex or exclusive lifetime.
+ * Fixed schema for debugger capture, no pointers, no extra MMIO. */
+static VOID Trace(ADAPTER *a, FX_TRACE_EVENT event, NTSTATUS status, ULONG x, ULONG y)
+{
+    fx_trace_record(&a->trace,event,(unsigned)status);
+    DbgPrintEx(DPFLTR_IHVVIDEO_ID,DPFLTR_INFO_LEVEL,
+        "FerroxTrace v=1 id=%u seq=%I64u event=%u status=%08x phase=%u reset=%u x=%u y=%u\n",
+        a->traceId,a->trace.count,(UINT)event,(UINT)status,(UINT)a->phase,
+        (UINT)InterlockedCompareExchange(&a->resetRequested,0,0),x,y);
+}
 
 // Dxgkrnl owns callback admission until Remove. Drain admitted operations
 // before freeing the nonpaged context. No queued work or callback retention.
@@ -86,6 +102,8 @@ static NTSTATUS Add(PDEVICE_OBJECT pdo, PVOID *context)
     ExInitializeRundownProtection(&a->lifetime);
     KeInitializeMutex(&a->mutex, 0);
     a->phase = FxAdded;
+    a->traceId = (ULONG)InterlockedIncrement(&NextTraceId);
+    Trace(a,FxTraceAdd,STATUS_SUCCESS,0,0);
     *context = a;
     return STATUS_SUCCESS;
 }
@@ -106,10 +124,14 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         return STATUS_DEVICE_NOT_READY;
     }
     if (fx_transition(&a->phase, FxBegin)) {
+        RtlZeroMemory(&resources,sizeof(resources));
+        Trace(a,FxTraceStart,STATUS_SUCCESS,0,0);
         status = IdentifyAdapter(dx, a->pdo, &resources);
+        Trace(a,FxTraceIdentify,status,resources.device,resources.boot0);
         if (NT_SUCCESS(status)) {
             DiscoverOutputs(a, dx, resources.device);
             status = AcquirePost(&a->display, dx, &resources);
+            Trace(a,FxTracePost,status,a->display.info.Width,a->display.info.Height);
             if (NT_SUCCESS(status)) {
                 a->topology.sourceWidth = a->display.info.Width;
                 a->topology.sourceHeight = a->display.info.Height;
@@ -120,6 +142,7 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         // No display start until the remaining VidPN and present contracts exist.
         if (NT_SUCCESS(status)) status = STATUS_NOT_SUPPORTED;
         fx_transition(&a->phase, FxFail);
+        Trace(a,FxTraceStartResult,status,0,0);
     }
     Leave(a);
     return status;
@@ -132,6 +155,7 @@ static NTSTATUS Stop(PVOID context)
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
     stopped = fx_transition(&a->phase, FxStop);
     if (stopped) InvalidateDisplay(a);
+    Trace(a,FxTraceStop,stopped ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE,0,0);
     Leave(a);
     return stopped ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
 }
@@ -143,6 +167,7 @@ static NTSTATUS Remove(PVOID context)
     ExWaitForRundownProtectionRelease(&a->lifetime);
     fx_transition(&a->phase, FxRemove);
     InvalidateDisplay(a);
+    Trace(a,FxTraceRemove,STATUS_SUCCESS,0,0);
     ExFreePoolWithTag(a, 'xreF');
     return STATUS_SUCCESS;
 }
@@ -156,6 +181,7 @@ static NTSTATUS Power(PVOID context, ULONG uid, DEVICE_POWER_STATE state, POWER_
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
     if (fx_transition(&a->phase, state == PowerDeviceD0 ? FxResume : FxSuspend))
         InvalidateDisplay(a);
+    Trace(a,FxTracePower,STATUS_NOT_SUPPORTED,(ULONG)state,0);
     Leave(a);
     // Gate access conservatively. No GF110 power programming or resume yet.
     return STATUS_NOT_SUPPORTED;
