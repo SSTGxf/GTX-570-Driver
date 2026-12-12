@@ -6,12 +6,14 @@
 #include "../../include/gtx570/topology.h"
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WIN8);
 #include "../../include/gtx570/lifecycle.h"
+#include "../../include/gtx570/recovery.h"
 
 typedef struct {
     PDEVICE_OBJECT pdo; // Borrowed until Remove.
     EX_RUNDOWN_REF lifetime;
     KMUTEX mutex;
     FX_PHASE phase;
+    volatile LONG resetRequested;
     POST_DISPLAY display;
     FX_TOPOLOGY topology;
     FX_EDID scratch;
@@ -97,6 +99,10 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
     if (!dx || dx->Size < RTL_SIZEOF_THROUGH_FIELD(DXGKRNL_INTERFACE, DxgkCbReadDeviceSpace) ||
         !dx->DxgkCbReadDeviceSpace || !dx->DxgkCbGetDeviceInformation || !Enter(a))
         return STATUS_INVALID_DEVICE_STATE;
+    if (!fx_recovery_allows_access(InterlockedCompareExchange(&a->resetRequested, 0, 0))) {
+        Leave(a);
+        return STATUS_DEVICE_NOT_READY;
+    }
     if (fx_transition(&a->phase, FxBegin)) {
         status = IdentifyAdapter(dx, a->pdo, &resources);
         if (NT_SUCCESS(status)) {
@@ -166,7 +172,13 @@ static NTSTATUS ReleaseDisplay(PVOID context, UINT target, DXGK_DISPLAY_INFORMAT
 // These high-IRQL paths must never touch pageable memory or adapter state.
 #pragma warning(push)
 #pragma warning(disable:4100)
-static VOID Reset(PVOID context) {}
+static VOID Reset(PVOID context)
+{
+    ADAPTER *a = context;
+    /* Nonpaged context, no wait, no MMIO and no claimed hardware reset.
+     * Dxgkrnl must keep the adapter context alive for this callback. */
+    InterlockedExchange(&a->resetRequested, 1);
+}
 static VOID Unload(VOID) {}
 static BOOLEAN Interrupt(PVOID context, ULONG number) { return FALSE; }
 static VOID Dpc(PVOID context) {}
