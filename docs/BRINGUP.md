@@ -14,7 +14,7 @@
 
 Keep the secondary adapter as boot display. Record the target instance path and original published INF in Device Manager. Confirm the hardware ID matches the INF including VGA class. Export the existing third-party package with `pnputil /export-driver oemNN.inf E:\backup` using the actual original INF number. Keep a known-good driver available offline.
 
-Stage with `pnputil /add-driver Ferrox.inf` from package and record the newly published oem number. Staging alone does not force selection. With the debugger attached and IHVVIDEO informational output enabled, use Device Manager on only the verified secondary GTX 570, Update driver, Browse, Let me pick, Have Disk, and select Ferrox.inf. Stop on any mismatch. Capture PCI ID, BOOT0, chipset and start result. Expect c8 for GF110. Never retry automatically.
+Stage with `pnputil /add-driver Ferrox.inf` from package and record the newly published oem number. Staging alone does not force selection. With the debugger attached and IHVVIDEO informational output enabled, use Device Manager on only the verified secondary GTX 570, Update driver, Browse, Let me pick, Have Disk, and select Ferrox.inf. Stop on any mismatch. Capture PCI ID, BOOT0, chipset, optional read-only POST mapping message and start result. A secondary GPU can lack a POST framebuffer. Expect c8 for GF110. Never retry automatically.
 
 ## Restore immediately
 

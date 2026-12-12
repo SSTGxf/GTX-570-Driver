@@ -82,7 +82,10 @@ static BOOLEAN CollectRanges(PCM_RESOURCE_LIST list, FX_RESOURCES *out)
         range->length = r->u.Memory.Length;
         range->registers = r->ShareDisposition == CmResourceShareDeviceExclusive &&
             !(r->Flags & ~(CM_RESOURCE_MEMORY_BAR | CM_RESOURCE_MEMORY_READ_ONLY));
-        range->framebuffer = 0;
+        range->framebuffer = r->ShareDisposition == CmResourceShareDeviceExclusive &&
+            (r->Flags & CM_RESOURCE_MEMORY_PREFETCHABLE) &&
+            !(r->Flags & ~(CM_RESOURCE_MEMORY_BAR | CM_RESOURCE_MEMORY_PREFETCHABLE |
+                           CM_RESOURCE_MEMORY_COMBINEDWRITE));
     }
     return TRUE;
 }

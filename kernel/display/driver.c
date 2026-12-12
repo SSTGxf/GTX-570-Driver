@@ -1,6 +1,7 @@
 #include <ntddk.h>
 #include <dispmprt.h>
 #include "hal.h"
+#include "post.h"
 #include "../../include/gtx570/lifecycle.h"
 
 typedef struct {
@@ -8,6 +9,7 @@ typedef struct {
     EX_RUNDOWN_REF lifetime;
     KMUTEX mutex;
     FX_PHASE phase;
+    POST_DISPLAY display;
 } ADAPTER;
 
 // Dxgkrnl owns callback admission until Remove. Drain admitted operations
@@ -54,6 +56,8 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         return STATUS_INVALID_DEVICE_STATE;
     if (fx_transition(&a->phase, FxBegin)) {
         status = IdentifyAdapter(dx, a->pdo, &resources);
+        if (NT_SUCCESS(status)) status = AcquirePost(&a->display, dx, &resources);
+        DropPost(&a->display);
         // No display start until the remaining VidPN and present contracts exist.
         if (NT_SUCCESS(status)) status = STATUS_NOT_SUPPORTED;
         fx_transition(&a->phase, FxFail);
@@ -68,6 +72,7 @@ static NTSTATUS Stop(PVOID context)
     int stopped;
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
     stopped = fx_transition(&a->phase, FxStop);
+    if (stopped) DropPost(&a->display);
     Leave(a);
     return stopped ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
 }
@@ -78,6 +83,7 @@ static NTSTATUS Remove(PVOID context)
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
     ExWaitForRundownProtectionRelease(&a->lifetime);
     fx_transition(&a->phase, FxRemove);
+    DropPost(&a->display);
     ExFreePoolWithTag(a, 'xreF');
     return STATUS_SUCCESS;
 }
@@ -89,13 +95,23 @@ static NTSTATUS Power(PVOID context, ULONG uid, DEVICE_POWER_STATE state, POWER_
     if (state < PowerDeviceD0 || state > PowerDeviceD3) return STATUS_INVALID_PARAMETER;
     if (uid != DISPLAY_ADAPTER_HW_ID) return STATUS_SUCCESS; // No active child to power.
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
-    fx_transition(&a->phase, state == PowerDeviceD0 ? FxResume : FxSuspend);
+    if (fx_transition(&a->phase, state == PowerDeviceD0 ? FxResume : FxSuspend))
+        DropPost(&a->display);
     Leave(a);
     // Gate access conservatively. No GF110 power programming or resume yet.
     return STATUS_NOT_SUPPORTED;
 }
 
-// No interrupt source enabled, reset sequence known or framebuffer acquired.
+static NTSTATUS ReleaseDisplay(PVOID context, UINT target, DXGK_DISPLAY_INFORMATION *info)
+{
+    UNREFERENCED_PARAMETER(target);
+    RtlZeroMemory(info, sizeof(*info));
+    // No verified active path. Decline handoff so Dxgkrnl performs ordinary stop.
+    (void)Stop(context);
+    return STATUS_NOT_SUPPORTED;
+}
+
+// No interrupt source enabled, reset sequence known or framebuffer retained.
 // These high-IRQL paths must never touch pageable memory or adapter state.
 #pragma warning(push)
 #pragma warning(disable:4100)
@@ -110,7 +126,6 @@ REJECT(Io, PVOID ctx, ULONG id, VIDEO_REQUEST_PACKET *packet)
 REJECT(Relations, PVOID ctx, DXGK_CHILD_DESCRIPTOR *list, ULONG size)
 REJECT(Child, PVOID ctx, DXGK_CHILD_STATUS *status, BOOLEAN passive)
 REJECT(Descriptor, PVOID ctx, ULONG id, DXGK_DEVICE_DESCRIPTOR *desc)
-REJECT(ReleaseDisplay, PVOID ctx, UINT id, DXGK_DISPLAY_INFORMATION *info)
 REJECT(SystemEnable, PVOID ctx, UINT id, PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS flags,
     UINT *w, UINT *h, D3DDDIFORMAT *format)
 REJECT(QueryAdapterInfo, HANDLE adapter, const DXGKARG_QUERYADAPTERINFO *args)
