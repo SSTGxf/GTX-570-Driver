@@ -8,7 +8,7 @@
   <Target Name="Build">
     <Error Condition="!Exists('$(Km)\dispmprt.h') Or !Exists('$(Inc)\shared\sal.h') Or !Exists('$(LibDir)\displib.lib')" Text="Incomplete SDK/WDK" />
     <MakeDir Directories="$(Out)\package"/>
-    <Exec Command='cl /nologo /c /TC /kernel /GS /O2 /W4 /Zl /D_AMD64_ /DAMD64 /D_KERNEL_MODE /D_WIN32_WINNT=0x0A00 /DNTDDI_VERSION=0x0A000008 /I"$(Km)" /I"$(Km)\crt" /I"$(Inc)\shared" /I"$(Inc)\ucrt" /Fo"$(Out)\driver.obj" driver.c'/>
+    <Exec Command='cl /nologo /c /TC /kernel /GS /O2 /W4 /Zl /D_AMD64_ /DAMD64 /D_KERNEL_MODE /D_WIN32_WINNT=0x0A00 /DNTDDI_VERSION=0x0A000008 /I"$(Km)" /I"$(Km)\crt" /I"$(Km)\..\shared" /I"$(Inc)\shared" /I"$(Inc)\ucrt" /Fo"$(Out)\driver.obj" driver.c'/>
     <Exec Command='link /driver /release /machine:x64 /subsystem:native /entry:GsDriverEntry /nodefaultlib /out:"$(Out)\package\Ferrox.sys" "$(Out)\driver.obj" /libpath:"$(LibDir)" ntoskrnl.lib hal.lib displib.lib bufferoverflowfastfailk.lib'/>
     <Copy SourceFiles="Ferrox.inf" DestinationFolder="$(Out)\package"/>
   </Target>
