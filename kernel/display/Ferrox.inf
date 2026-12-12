@@ -1,0 +1,46 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=Display
+ClassGuid={4d36e968-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=06/01/2026,0.4.0.0
+CatalogFile=Ferrox.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=Models,NTamd64.10.0...19041
+
+[Models.NTamd64.10.0...19041]
+%Device%=Diagnostic,PCI\VEN_10DE&DEV_1081&CC_0300
+%Device%=Diagnostic,PCI\VEN_10DE&DEV_1086&CC_0300
+
+[Diagnostic.NT]
+CopyFiles=DriverFiles
+FeatureScore=FF
+
+[Diagnostic.NT.Services]
+AddService=Ferrox,0x00000002,Service
+
+[Service]
+DisplayName=%Device%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\Ferrox.sys
+
+[DestinationDirs]
+DriverFiles=13
+
+[DriverFiles]
+Ferrox.sys
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+Ferrox.sys=1
+
+[Strings]
+Provider="Ferrox Project"
+Device="Ferrox GTX 570 diagnostic (start failure expected)"
+Disk="Ferrox diagnostic package"
