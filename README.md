@@ -5,6 +5,7 @@ Built for forgotten silicon.
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
 
 ## v0.4.7 development candidate
+[Ferrox Monitor](docs/TELEMETRY.md) decodes debugger traces without any NVIDIA driver or hardware access. [Command research](docs/COMMANDS.md) adds an offline GF100 packet serializer and fence model, not GPU execution.
 Includes v0.4.4 mocked DDC/HPD transport, fixed-mode path policy, CPU shadow-buffer presentation tests and reset quarantine. These are not operational display features. See [display development gates](docs/DISPLAY-NEXT.md).
 [Display-only diagnostic](kernel/display) for x64 Windows 10 build 19041 or later. See [build and recovery gates](docs/BRINGUP.md). The miniport intentionally refuses start even on a matching GF110.
 
