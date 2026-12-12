@@ -1,19 +1,21 @@
-# Ferrox v0.3.1 hardware readiness checklist
+# GTX 570 diagnostic lab procedure
 
-This is a research milestone, not an installable display driver. No physical GPU is needed for the portable tests or cloud compilation.
+**Do not bind this package on a daily-use system or a primary GPU. Physical testing requires separate explicit authorization.** The most a successful identification can produce is a debugger message followed by intentional start failure. Expect loss of output on that card. Device Manager may report Code 10. A start error alone proves nothing about BOOT0.
 
-## Gates before physical testing
-- [ ] Review PCI IDs against PCI ID database and actual target hardware.
-- [ ] Verify PMC BOOT0 register offset and chipset field against public documentation and independent source review.
-- [ ] Review resource ownership, BAR alignment and D0 power assumptions.
-- [ ] Hosted WDK build green; archive compiler output and SYS hash.
-- [ ] Portable tests green.
-- [ ] Review dedicated test package, INF, signing and device binding strategy with a Windows driver developer.
-- [ ] Dedicated Windows test installation, secondary display adapter, recovery media and kernel debugger available.
-- [ ] Explicitly approve physical test only after above gates.
+## Before retrieving hardware
 
-## Safety and recovery
-No INF or install script is shipped intentionally. The KMDF probe is not a WDDM driver. It deliberately fails start after a bounded read; do not install it on a production GPU or daily-use system. No registry edits, disabling security features, or driver replacement should occur during software-only preparation. Before a future installation, record the original driver package and device instance, back up the isolated installation, verify debugger and recovery boot, and rehearse restoration. If the probe fails, stop and recover the original driver on the test installation; do not retry automatically.
+1. Check the exact commit in the Ferrox WDDM diagnostic workflow. Require green portable tests, MSVC build, InfVerif, Inf2Cat and signing. Download Ferrox-x64-diagnostic and compiler-log from the same trusted run. Review imports and compare SHA256 values in hashes.txt against Get-FileHash for all three package files and the public certificate. Inspect the workflow before trusting its outputs.
+2. Have a Windows driver reviewer check the DDI version and lifecycle, powered PCI access, identity translation, resource flags, removal behavior, hardware IDs and recovery plan. Only stock 1280 MiB boards are in scope. No VRAM size is inferred.
+3. Prepare a disposable x64 Windows lab installation (build 19041 or newer) with a separate primary adapter, kernel debugger, bootable recovery media, disk image and recovery keys. Rehearse image restoration. Use an already approved test-signing environment. The CI identity is self-signed and unique to each build. Its public CER confers no automatic trust. Never use this package to change production trust or boot security. If policy blocks the package, stop.
+4. In that environment verify the signatures and catalog membership with SignTool under the lab test trust policy, for example `signtool verify /v /pa /c ferrox.cat Ferrox.sys` and repeat for Ferrox.inf from the package directory. Check the embedded SYS signature too. Authenticode trust alone does not establish kernel load eligibility. Rehearse staging and removal in an isolated snapshot without the GPU.
+5. Obtain explicit hardware authorization before fitting or testing the card.
 
-## Expected diagnostics
-PCI vendor/device, verified BAR0, PMC BOOT0 and decoded chipset. Success means a matching read only; device start failure is expected. No rendering, DMA, engine reset or register writes.
+## Authorized lab only
+
+Keep the secondary adapter as boot display. Record the target instance path and original published INF in Device Manager. Confirm the hardware ID matches the INF including VGA class. Export the existing third-party package with `pnputil /export-driver oemNN.inf E:\backup` using the actual original INF number. Keep a known-good driver available offline.
+
+Stage with `pnputil /add-driver Ferrox.inf` from package and record the newly published oem number. Staging alone does not force selection. With the debugger attached and IHVVIDEO informational output enabled, use Device Manager on only the verified secondary GTX 570, Update driver, Browse, Let me pick, Have Disk, and select Ferrox.inf. Stop on any mismatch. Capture PCI ID, BOOT0, chipset and start result. Expect c8 for GF110. Never retry automatically.
+
+## Restore immediately
+
+Roll back the target through Device Manager or select the backed-up driver. Identify Ferrox by provider and original filename using `pnputil /enum-drivers`. Remove only its published package with `pnputil /delete-driver oemNN.inf /uninstall`. Restore the original package if needed, reboot and verify both adapters. On boot failure use WinRE, identify the offline Windows volume, inspect `dism /Image:D:\ /Get-Drivers` and remove only the confirmed Ferrox package with `dism /Image:D:\ /Remove-Driver /Driver:oemNN.inf`, substituting the actual drive and number. Restore the image if uncertain. Revert test trust with the snapshot.

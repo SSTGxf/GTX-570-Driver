@@ -55,6 +55,10 @@ jobs:
             }
             Export-Certificate -Cert $cert -FilePath out/Ferrox.cer
           } finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey }
+          Remove-Item out/driver.obj
+          $imports = dumpbin /imports "$pkg\Ferrox.sys"
+          if ($LASTEXITCODE -or !($imports -match "MmMapIoSpaceEx") -or !($imports -match "MmUnmapIoSpace") -or ($imports -match "^\s*nv.*\.(dll|sys)$")) { throw "Unexpected SYS imports" }
+          $imports | Out-File out/imports.txt
           Get-FileHash "$pkg\Ferrox.sys","$pkg\Ferrox.cat","$pkg\Ferrox.inf","out\Ferrox.cer" | Format-List | Out-File out/hashes.txt
       - uses: actions/upload-artifact@v4
         if: always()
