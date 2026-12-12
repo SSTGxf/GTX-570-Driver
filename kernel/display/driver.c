@@ -3,7 +3,7 @@
 #include <dispmprt.h>
 #include "hal.h"
 #include "post.h"
-#include "../../include/gtx570/topology.h"
+#include "../../include/gtx570/ddc.h"
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WIN8);
 #include "../../include/gtx570/lifecycle.h"
 #include "../../include/gtx570/recovery.h"
@@ -16,6 +16,7 @@ typedef struct {
     volatile LONG resetRequested;
     POST_DISPLAY display;
     FX_TOPOLOGY topology;
+    FX_DDC ddc; // No hardware callbacks until board validation.
     FX_EDID scratch;
 } ADAPTER;
 
@@ -70,6 +71,7 @@ static VOID InvalidateDisplay(ADAPTER *a)
 {
     DropPost(&a->display);
     RtlZeroMemory(&a->topology, sizeof(a->topology));
+    RtlZeroMemory(&a->ddc, sizeof(a->ddc));
     RtlZeroMemory(&a->scratch, sizeof(a->scratch));
 }
 

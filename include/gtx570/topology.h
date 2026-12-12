@@ -8,6 +8,7 @@ typedef enum { FxOther, FxVga, FxDvi, FxHdmi, FxDp } FX_CONNECTOR;
 typedef struct {
     unsigned id, headMask, port, access, routes;
     FX_CONNECTOR connector;
+    unsigned bus, speed, hybrid, hpdMask, gpio, activeHigh, hpdValid;
 } FX_TARGET;
 
 typedef struct {
@@ -105,6 +106,30 @@ static __inline FX_CONNECTOR fx_connector(unsigned code)
     }
 }
 
+/* DCB 4.0 connector A-G bits and GPIO function tags. See NVIDIA DCB
+ * 4.x and Nouveau nvkm/{engine/disp/conn,subdev/bios/gpio}.c. */
+static __inline void fx_hpd_route(FX_TARGET *t, const unsigned char *jack,
+    const unsigned char *rom, unsigned bytes, unsigned gpio)
+{
+    static const unsigned char tags[] = {7,8,0x51,0x52,0x5e,0x5f,0x60};
+    unsigned i, bit, end;
+    t->hpdMask = ((jack[1] >> 4) & 3u) | ((jack[2] & 3u) << 2) | ((jack[3] & 7u) << 4);
+    if (!t->hpdMask || (t->hpdMask & (t->hpdMask - 1u)) ||
+        !fx_table(rom, bytes, gpio, 4, 4, &end)) return;
+    for (bit = 0; bit < 7 && !(t->hpdMask & (1u << bit)); ++bit) {}
+    if (bit == 7) return;
+    for (i = gpio + rom[gpio+1]; i < end; i += 4) {
+        unsigned logic;
+        if (rom[i+1] != tags[bit]) continue;
+        if (t->hpdValid) { t->hpdValid = 0; return; }
+        logic = rom[i+3];
+        if (((logic >> 3) & 1u) == ((logic >> 5) & 1u)) return;
+        t->gpio = rom[i] & 31u;
+        t->activeHigh = (logic >> 5) & 1u;
+        t->hpdValid = 1;
+    }
+}
+
 static __inline int fx_decode_board(FX_TOPOLOGY *t, const unsigned char *rom,
     unsigned bytes, unsigned device)
 {
@@ -146,7 +171,15 @@ static __inline int fx_decode_board(FX_TOPOLOGY *t, const unsigned char *rom,
             target->id = id;
             target->connector = fx_connector(tech);
             target->port = port;
-            target->access = rom[ccb + rom[ccb+1] + port*4 + 3];
+            {
+                const unsigned char *pad = rom + ccb + rom[ccb+1] + port*4;
+                target->access = pad[3];
+                target->bus = pad[0] & 15u;
+                target->speed = pad[0] >> 4;
+                target->hybrid = pad[1] & 1u;
+                fx_hpd_route(target, rom + conn + rom[conn+1] + id*4,
+                             rom, bytes, fx_le16(rom + dcb + 10));
+            }
             if (target->connector == FxOther ||
                 (target->access != 5 && target->access != 6)) return 0;
         }
