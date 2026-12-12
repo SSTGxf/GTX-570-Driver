@@ -64,7 +64,7 @@ jobs:
           if ($modules -notcontains 'ntoskrnl.exe' -or ($modules | Where-Object { $_ -notin 'ntoskrnl.exe','hal.dll' })) { throw "Unexpected SYS imports" }
           $imports | Out-File out/imports.txt
           $env:GITHUB_SHA | Out-File out/commit.txt
-          Get-FileHash "$pkg\Ferrox.sys","$pkg\Ferrox.cat","$pkg\Ferrox.inf","out\Ferrox.cer" | ForEach-Object {
+          Get-FileHash "$pkg\Ferrox.sys","$pkg\Ferrox.cat","$pkg\Ferrox.inf","out\Ferrox.cer","out\ferrox-monitor.exe" | ForEach-Object {
             "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
           } | Tee-Object -FilePath out/hashes.txt
       - uses: actions/upload-artifact@v4

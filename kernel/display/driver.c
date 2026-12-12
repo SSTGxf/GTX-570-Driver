@@ -9,6 +9,7 @@ C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WIN8);
 #include "../../include/gtx570/recovery.h"
 #include "../../include/gtx570/telemetry.h"
 #include "../../include/gtx570/display_gate.h"
+#include "../../include/gtx570/sensors.h"
 
 typedef struct {
     PDEVICE_OBJECT pdo; // Borrowed until Remove.
@@ -18,6 +19,7 @@ typedef struct {
     volatile LONG resetRequested;
     ULONG traceId;
     FX_TRACE trace;
+    FX_SENSOR_CACHE sensors; /* No hardware sensor backend enabled. */
     POST_DISPLAY display;
     FX_TOPOLOGY topology;
     FX_DDC ddc; // No hardware callbacks until board validation.
@@ -80,6 +82,7 @@ static NTSTATUS PresentDisplayOnly(HANDLE context, const DXGKARG_PRESENT_DISPLAY
         (args->NumMoves && !args->pMoves) || (args->NumDirtyRects && !args->pDirtyRect))
         return STATUS_INVALID_PARAMETER;
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
+    FerroxRecordTrace(a,FxTracePresentRejected,STATUS_DEVICE_NOT_READY,args->NumMoves,args->NumDirtyRects);
     Leave(a);
     return STATUS_DEVICE_NOT_READY;
 }
@@ -90,6 +93,7 @@ static VOID InvalidateDisplay(ADAPTER *a)
     RtlZeroMemory(&a->topology, sizeof(a->topology));
     RtlZeroMemory(&a->ddc, sizeof(a->ddc));
     RtlZeroMemory(&a->scratch, sizeof(a->scratch));
+    RtlZeroMemory(&a->sensors, sizeof(a->sensors));
 }
 
 static NTSTATUS Add(PDEVICE_OBJECT pdo, PVOID *context)

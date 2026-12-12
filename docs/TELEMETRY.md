@@ -7,3 +7,5 @@ Research source: Nouveau g84_temp_get and g84_sensor_setup in drivers/gpu/drm/no
 Build the portable CMake target `ferrox-monitor`. On Windows run `build\\Release\\ferrox-monitor.exe capture.txt`; on Linux run `build/ferrox-monitor capture.txt`. It accepts stdin with `-`, prints each validated trace record, identifies sequence gaps and distinguishes diagnostic failure from measurement validity. Use one driver-load session per capture (adapter IDs restart after unload). It never opens the adapter, installs drivers or performs MMIO. Sensor values remain unavailable until a real backend exists.
 
 Event 5 includes a verified-prerequisite bitmask in x and missing-prerequisite bitmask in y. Bits 0–8 correspond to identity, POST, verified connector route, timing, VidPN, presentation, power, reset and lab qualification. Diagnostic startup can only mark identity and POST. The trace viewer ships as a separate unsigned host executable within the CI ZIP (not part of the INF/catalog driver package).
+
+V0.4.9 adds a typed sensor backend/cache contract, no physical sensor implementation. Event 9 records rejected presentation counts in x/y. All live metrics remain unavailable.
