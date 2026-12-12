@@ -1,6 +1,11 @@
-# GTX-570-Driver
+# Ferrox Graphics Driver
+
+Built for forgotten silicon.
 
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
+
+## v0.3.1 hardware preparation
+Cloud WDK build workflow, portable probe tests and [bring-up gates](docs/BRINGUP.md) added. WDK availability, compilation, signing, packaging and hardware validation remain pending. No installation on a daily-use system.
 
 ## v0.3 hardware research
 Added an uncompiled [read-only KMDF PCI probe](kernel/probe/README.md). It is not a WDDM driver, has no INF, and intentionally refuses successful device start. No hardware testing has occurred.
