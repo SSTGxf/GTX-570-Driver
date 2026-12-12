@@ -26,4 +26,14 @@ Hardware FL 11_0 and SM 5.0 describe the original hardware/driver baseline, not 
 Track allocation bounds, residency, alignment, synchronization and eviction. Budget display and firmware allocations as well as application allocations. Preserve resource contents and semantics across paging. Optional game-specific mip reduction must be opt-in, not default API behavior.
 
 ## Testing
-Portable tests are not hardware validation. Compare reference shader outputs, guard DMA and command validation, run reset/recovery tests on isolated hardware, and collect API conformance results before exposure. No kernel binary is currently built.
+Portable tests are not hardware validation. Compare reference shader outputs, guard DMA and command validation, run reset/recovery tests on isolated hardware, and collect API conformance results before exposure.
+
+## v0.4 audit and scope
+
+The original KMDF project checks raw and translated resources through WDF. It has no display registration or package. Keep it separate. The old workflow checked for already installed headers and built only the probe. Its header check alone could not establish matching libraries, tools or INF validity. The portable capability code correctly refuses feature advertisement. The remaining renderer, compiler and API directories are design notes.
+
+Ferrox Core uses the [KMDOD callback model](https://github.com/microsoft/Windows-driver-samples/tree/main/video/KMDOD) and [display-only registration](https://learn.microsoft.com/windows-hardware/drivers/ddi/dispmprt/nf-dispmprt-dxgkinitializedisplayonlydriver). This avoids requiring a scheduler, GPU memory manager, command parser and rendering UMD for first identification. Render-only would still need those facilities. Full WDDM will require a new registration path. The diagnostic now requests POST information and discards the mapping on failed start. Unsupported DDIs reject requests, including queries, VidPN, power programming and presentation. Reset and crash-display writes do nothing. No successful start is safe until these contracts are implemented.
+
+[StartDevice](https://learn.microsoft.com/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkddi_start_device) is the only hardware path. It relies on Dxgkrnl PnP lifetime serialization and powered start, gates concurrent power notifications and retains no mapping. Surprise removal during a read and real power sequencing require lab validation. The HAL now uses bus translation. See [safety review](SAFETY.md).
+
+Keep Ferrox MM capacity discovery separate from BAR aperture size. Stock 1280 MiB is a planning reference. Ferrox IR, DX, VK and RT remain future components. Ferrox AI would require working compute, measured memory headroom and frame pacing first.

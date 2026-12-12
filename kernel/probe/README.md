@@ -9,7 +9,7 @@ Install matching Visual Studio, Windows SDK and WDK; use an x64 developer comman
 ```
 msbuild kernel\probe\gtx570-probe.vcxproj /p:Configuration=Debug /p:Platform=x64
 ```
-This project is uncompiled as of this commit. Resolve WDK build errors before considering any device binding. Do not install on a daily-use system. Future test package and recovery plan require a separate review. A successful probe would not prove rendering or WDDM compliance.
+The separate display diagnostic is the current WDK workflow target. Do not install on a daily-use system. Future test package and recovery plan require a separate review. A successful probe would not prove rendering or WDDM compliance.
 
 ## Sources
 - https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/raw-and-translated-resources

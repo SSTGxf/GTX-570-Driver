@@ -1,8 +1,5 @@
-name: Ferrox WDK probe
-on:
-  workflow_dispatch:
-  push:
-    paths: ['kernel/probe/**', 'include/gtx570/gf110_probe.h', '.github/workflows/wdk.yml']
+name: Ferrox WDDM diagnostic
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -10,23 +7,72 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - uses: microsoft/setup-msbuild@v2
-      - name: Locate WDK integration
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Software tests
+        run: |
+          cmake -S . -B build
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build --config Release
+          if ($LASTEXITCODE) { exit 1 }
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Provision kits and build x64 package
         shell: pwsh
         run: |
-          $root = "${env:ProgramFiles(x86)}\Windows Kits\10"
-          if (!(Test-Path "$root\Include")) { throw "Windows SDK missing" }
-          $wdk = Get-ChildItem "$root\Include" -Directory | Where-Object { Test-Path "$($_.FullName)\km\ntddk.h" } | Sort-Object Name -Descending | Select-Object -First 1
-          if (!$wdk) { throw "WDK not installed on hosted runner; provision matching SDK/WDK and VS integration before retrying" }
-          "WDK_VERSION=$($wdk.Name)" >> $env:GITHUB_ENV
-      - name: Compile unsigned research probe
-        shell: pwsh
-        run: |
-          msbuild kernel/probe/gtx570-probe.vcxproj /m /p:Configuration=Release /p:Platform=x64 /p:WindowsTargetPlatformVersion=$env:WDK_VERSION /p:SignMode=Off /p:OutDir="$env:GITHUB_WORKSPACE\out\"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Test-Path out/ferrox-probe.sys)) { throw "Expected SYS missing" }
+          $ErrorActionPreference = 'Stop'
+          Get-Command cl, link, msbuild, curl.exe
+          foreach ($kit in 'wdk.x64','sdk.cpp') {
+            $id = "microsoft.windows.$kit"
+            $v = '10.0.26100.6584'
+            curl.exe -fsSL --retry 3 "https://api.nuget.org/v3-flatcontainer/$id/$v/$id.$v.nupkg" -o "$kit.zip"
+            if ($LASTEXITCODE) { throw "Download failed $id" }
+            mkdir $kit
+            tar -xf "$kit.zip" -C $kit
+            if ($LASTEXITCODE) { throw "Extraction failed $id" }
+          }
+          $wdk = "$pwd\wdk.x64\c"
+          $sdk = "$pwd\sdk.cpp\c"
+          $cat = "$wdk\bin\10.0.26100.0\x86\Inf2Cat.exe"
+          $verify = "$wdk\tools\10.0.26100.0\x64\infverif.exe"
+          $sign = "$sdk\bin\10.0.26100.0\x64\signtool.exe"
+          Get-Item $cat,$verify,$sign
+          msbuild kernel/display/Ferrox.proj "/p:WDK=$wdk" "/p:SDK=$sdk" /fl /flp:logfile=compiler.log
+          if ($LASTEXITCODE) { throw 'Compilation failed' }
+          $pkg = "$pwd\out\package"
+          & $verify /v "$pkg\Ferrox.inf"
+          if ($LASTEXITCODE) { throw 'INF validation failed' }
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Ferrox CI Test Only' -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable
+          try {
+            foreach ($ext in 'sys','cat') {
+              if ($ext -eq 'cat') {
+                & $cat "/driver:$pkg" /os:10_X64
+                if ($LASTEXITCODE) { throw 'Catalog generation failed' }
+              }
+              & $sign sign /fd SHA256 /sha1 $cert.Thumbprint "$pkg\Ferrox.$ext"
+              if ($LASTEXITCODE) { throw "Signing failed $ext" }
+              if ((Get-AuthenticodeSignature "$pkg\Ferrox.$ext").SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw 'Signer mismatch' }
+            }
+            Export-Certificate -Cert $cert -FilePath out/Ferrox.cer
+          } finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey }
+          Remove-Item out/driver.obj
+          $imports = dumpbin /imports "$pkg\Ferrox.sys"
+          if ($LASTEXITCODE -or !($imports -match "MmMapIoSpaceEx") -or !($imports -match "MmUnmapIoSpace")) { throw "Missing MMIO functions" }
+          $modules = @($imports | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.(dll|sys|exe)$' -and $_ -notmatch '^Dump of file ' })
+          $modules
+          if ($modules -notcontains 'ntoskrnl.exe' -or ($modules | Where-Object { $_ -notin 'ntoskrnl.exe','hal.dll' })) { throw "Unexpected SYS imports" }
+          $imports | Out-File out/imports.txt
+          $env:GITHUB_SHA | Out-File out/commit.txt
+          Get-FileHash "$pkg\Ferrox.sys","$pkg\Ferrox.cat","$pkg\Ferrox.inf","out\Ferrox.cer" | ForEach-Object {
+            "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
+          } | Tee-Object -FilePath out/hashes.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compiler-log
+          path: compiler.log
       - uses: actions/upload-artifact@v4
         with:
-          name: ferrox-unsigned-research-probe
-          path: out/ferrox-probe.sys
+          name: Ferrox-x64-diagnostic
+          path: out/
           if-no-files-found: error
