@@ -5,7 +5,7 @@ Built for forgotten silicon.
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
 
 ## v0.5.0 development (not the functional display milestone)
-[Native GF110 read-only diagnostic backend](docs/NATIVE-GF110.md) adds register observation for HPD, VRAM partitions, conditional temperature and raw tach. A native DDC port candidate is compiled but not linked into the diagnostic SYS. All require board qualification; no hardware test has occurred.
+[Native GF110 read-only diagnostic backend](docs/NATIVE-GF110.md) adds register observation for HPD, VRAM partitions, conditional temperature and raw tach. Native DDC and [fixed-display WDDM bridge](docs/FIXED-DISPLAY.md) candidates are compiled but not linked into the diagnostic SYS. All require board qualification; no hardware test has occurred.
 Adds an end-to-end CPU shadow presentation session, diagnostic trace evidence checking and PCI bus-query hardening. [Qualification gates](docs/V050.md) remain open.
 Adds [VRAM residency, offline command queue, sensor validity and display session research](docs/V049.md). No live GPU execution or display startup.
 [Ferrox Monitor](docs/TELEMETRY.md) decodes debugger traces without any NVIDIA driver or hardware access. [Command research](docs/COMMANDS.md) adds an offline GF100 packet serializer and fence model, not GPU execution.

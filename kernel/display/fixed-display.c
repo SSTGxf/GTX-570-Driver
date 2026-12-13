@@ -1,0 +1,261 @@
+/* Compiled separately from diagnostic SYS. These routines implement real
+ * WDDM object inspection and synchronous presentation, but do not establish
+ * a physical route, program timings, or authorize any hardware writes.
+ * Caller must own the verified adapter lifetime, lock, and mode mappings.
+ * See docs/FIXED-DISPLAY.md before integrating. */
+#define DXGKDDI_INTERFACE_VERSION 0x300E
+#include <ntddk.h>
+#include <dispmprt.h>
+#include "../../include/gtx570/shadow_display.h"
+#include "../../include/gtx570/display_gate.h"
+
+static int SourceMatches(const D3DKMDT_VIDPN_SOURCE_MODE *m,const FX_FIXED_PATH *fixed)
+{
+    const D3DKMDT_GRAPHICS_RENDERING_FORMAT *g;
+    FX_LAYOUT l;
+    if(m->Type!=D3DKMDT_RMT_GRAPHICS)return 0;
+    g=&m->Format.Graphics;
+    l.width=g->PrimSurfSize.cx;l.height=g->PrimSurfSize.cy;l.pitch=g->Stride;
+    l.format=g->PixelFormat==D3DDDIFMT_X8R8G8B8?FxBgrx:
+        g->PixelFormat==D3DDDIFMT_A8R8G8B8?FxBgra:FxUnknownPixel;
+    return fx_surface_bytes(l) && l.width==fixed->layout.width &&
+        l.height==fixed->layout.height && l.format==fixed->layout.format &&
+        g->VisibleRegionSize.cx==l.width && g->VisibleRegionSize.cy==l.height &&
+        g->ColorBasis==D3DKMDT_CB_SRGB && g->PixelValueAccessMode==D3DKMDT_PVAM_DIRECT;
+}
+static int TargetMatches(const D3DKMDT_VIDPN_TARGET_MODE *m,const FX_FIXED_PATH *fixed)
+{
+    const D3DKMDT_VIDEO_SIGNAL_INFO *s=&m->VideoSignalInfo;
+    return s->ActiveSize.cx==fixed->layout.width && s->ActiveSize.cy==fixed->layout.height &&
+        s->TotalSize.cx==fixed->totalX && s->TotalSize.cy==fixed->totalY &&
+        s->PixelRate==fixed->pixelHz && s->ScanLineOrdering==D3DDDI_VSSLO_PROGRESSIVE;
+}
+static int PathMatches(const D3DKMDT_VIDPN_PRESENT_PATH *p,const FX_FIXED_PATH *fixed,int pinned)
+{
+    const D3DKMDT_VIDPN_PRESENT_PATH_TRANSFORMATION *t=&p->ContentTransformation;
+    return p->VidPnSourceId==0 && p->VidPnTargetId==fixed->target &&
+        (t->Scaling==D3DKMDT_VPPS_IDENTITY ||
+            (!pinned && t->Scaling==D3DKMDT_VPPS_UNPINNED)) &&
+        (t->Rotation==D3DKMDT_VPPR_IDENTITY ||
+            (!pinned && t->Rotation==D3DKMDT_VPPR_UNPINNED)) &&
+        !p->VisibleFromActiveTLOffset.cx && !p->VisibleFromActiveTLOffset.cy &&
+        !p->VisibleFromActiveBROffset.cx && !p->VisibleFromActiveBROffset.cy &&
+        p->VidPnTargetColorBasis==D3DKMDT_CB_SRGB &&
+        p->CopyProtection.CopyProtectionType==D3DKMDT_VPPMT_NOPROTECTION &&
+        p->GammaRamp.Type==D3DDDI_GAMMARAMP_DEFAULT;
+}
+
+static NTSTATUS CheckSource(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
+    const FX_FIXED_PATH *fixed,int pinned)
+{
+    D3DKMDT_HVIDPNSOURCEMODESET set=0;
+    const DXGK_VIDPNSOURCEMODESET_INTERFACE *ops=NULL;
+    const D3DKMDT_VIDPN_SOURCE_MODE *m=NULL;
+    NTSTATUS st,release;
+    st=v->pfnAcquireSourceModeSet(h,0,&set,&ops);
+    if(st!=STATUS_SUCCESS)return st;
+    if(!ops || !ops->pfnAcquirePinnedModeInfo || !ops->pfnReleaseModeInfo)
+        st=STATUS_INVALID_DEVICE_STATE;
+    else {
+        st=ops->pfnAcquirePinnedModeInfo(set,&m);
+        if(st==STATUS_SUCCESS) {
+            st=(m?SourceMatches(m,fixed):!pinned)?STATUS_SUCCESS:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+            if(m) {
+                release=ops->pfnReleaseModeInfo(set,m);
+                if(release!=STATUS_SUCCESS)st=release;
+            }
+        }
+    }
+    release=v->pfnReleaseSourceModeSet(h,set);
+    return release!=STATUS_SUCCESS?release:st;
+}
+static NTSTATUS CheckTarget(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
+    const FX_FIXED_PATH *fixed,int pinned)
+{
+    D3DKMDT_HVIDPNTARGETMODESET set=0;
+    const DXGK_VIDPNTARGETMODESET_INTERFACE *ops=NULL;
+    const D3DKMDT_VIDPN_TARGET_MODE *m=NULL;
+    NTSTATUS st,release;
+    st=v->pfnAcquireTargetModeSet(h,fixed->target,&set,&ops);
+    if(st!=STATUS_SUCCESS)return st;
+    if(!ops || !ops->pfnAcquirePinnedModeInfo || !ops->pfnReleaseModeInfo)
+        st=STATUS_INVALID_DEVICE_STATE;
+    else {
+        st=ops->pfnAcquirePinnedModeInfo(set,&m);
+        if(st==STATUS_SUCCESS) {
+            st=(m?TargetMatches(m,fixed):!pinned)?STATUS_SUCCESS:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+            if(m) {
+                release=ops->pfnReleaseModeInfo(set,m);
+                if(release!=STATUS_SUCCESS)st=release;
+            }
+        }
+    }
+    release=v->pfnReleaseTargetModeSet(h,set);
+    return release!=STATUS_SUCCESS?release:st;
+}
+
+/* Read an actual OS-owned VidPN, release every acquired object and return
+ * an ordinary Ferrox path only after successful matching. Null/empty VidPN
+ * yields zero paths. Pinned required for a future commit callback. */
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS FerroxInspectQualifiedVidPn(DXGKCB_QUERYVIDPNINTERFACE query,
+    D3DKMDT_HVIDPN h,const FX_FIXED_PATH *fixed,int pinned,
+    FX_PATH_REQUEST *out,unsigned *count)
+{
+    const DXGK_VIDPN_INTERFACE *v=NULL;
+    D3DKMDT_HVIDPNTOPOLOGY top=0;
+    const DXGK_VIDPNTOPOLOGY_INTERFACE *ops=NULL;
+    const D3DKMDT_VIDPN_PRESENT_PATH *p=NULL;
+    SIZE_T n=0;
+    NTSTATUS st,release;
+    FX_PATH_REQUEST r={0};
+    if(!out || !count || KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
+    *count=0;RtlZeroMemory(out,sizeof(*out));
+    if(!h)return STATUS_SUCCESS;
+    if(!query)return STATUS_INVALID_DEVICE_STATE;
+    st=query(h,DXGK_VIDPN_INTERFACE_VERSION_V1,&v);
+    if(st!=STATUS_SUCCESS)return st;
+    if(!v || !v->pfnGetTopology)return STATUS_INVALID_DEVICE_STATE;
+    st=v->pfnGetTopology(h,&top,&ops);
+    if(st!=STATUS_SUCCESS)return st;
+    if(!ops || !ops->pfnGetNumPaths)return STATUS_INVALID_DEVICE_STATE;
+    st=ops->pfnGetNumPaths(top,&n);
+    if(st!=STATUS_SUCCESS || !n)return st;
+    if(n!=1 || !fixed || !fixed->ready || !fx_surface_bytes(fixed->layout))
+        return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    if(!ops->pfnAcquireFirstPathInfo || !ops->pfnReleasePathInfo ||
+       !v->pfnAcquireSourceModeSet || !v->pfnReleaseSourceModeSet ||
+       !v->pfnAcquireTargetModeSet || !v->pfnReleaseTargetModeSet)
+        return STATUS_INVALID_DEVICE_STATE;
+    st=ops->pfnAcquireFirstPathInfo(top,&p);
+    if(st!=STATUS_SUCCESS)return st;
+    if(!p)return STATUS_INVALID_DEVICE_STATE;
+    st=PathMatches(p,fixed,pinned)?STATUS_SUCCESS:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    release=ops->pfnReleasePathInfo(top,p);
+    if(release!=STATUS_SUCCESS)return release;
+    if(st!=STATUS_SUCCESS)return st;
+    st=CheckSource(h,v,fixed,pinned);
+    if(st!=STATUS_SUCCESS)return st;
+    st=CheckTarget(h,v,fixed,pinned);
+    if(st!=STATUS_SUCCESS)return st;
+    r.source=0;r.target=fixed->target;r.width=fixed->layout.width;
+    r.height=fixed->layout.height;r.pitch=fixed->layout.pitch;r.format=fixed->layout.format;
+    r.identityScaling=r.identityRotation=r.defaultGamma=r.noProtection=1;
+    *out=r;*count=1;return STATUS_SUCCESS;
+}
+
+static void *MapWritePost(unsigned long long address,unsigned bytes)
+{
+    PHYSICAL_ADDRESS pa;
+    pa.QuadPart=(LONGLONG)address;
+    return MmMapIoSpaceEx(pa,bytes,PAGE_READWRITE|PAGE_NOCACHE);
+}
+static void UnmapWritePost(void *p,unsigned bytes){MmUnmapIoSpace(p,bytes);}
+
+/* Not called from the active driver. Require independently verified route,
+ * timing and lab approval as well as identity/POST. Caller must have released
+ * the original read-only mapping and established linear scanout/cache policy. */
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS FerroxMapQualifiedPost(FX_FRAME *frame,const FX_POST *post,
+    const FERROX_RANGE *ranges,unsigned count,unsigned verified,volatile LONG *reset)
+{
+    const unsigned required=FxGateIdentity|FxGatePost|FxGateRoute|FxGateTiming|FxGateLab;
+    if(!reset || (verified&required)!=required || InterlockedCompareExchange(reset,0,0) ||
+       KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_DEVICE_NOT_READY;
+    if(!fx_frame_attach(frame,post,ranges,count,MapWritePost,UnmapWritePost))
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if(InterlockedCompareExchange(reset,0,0)) {
+        fx_frame_detach(frame);return STATUS_DEVICE_NOT_READY;
+    }
+    frame->writable=1;return STATUS_SUCCESS;
+}
+
+static FX_RECT CaptureRect(const RECT *r)
+{
+    FX_RECT a;
+    a.left=r->left;a.top=r->top;a.right=r->right;a.bottom=r->bottom;
+    return a;
+}
+
+/* Real WDK source pinning and rectangle capture, followed by synchronous
+ * CPU shadow present and a full visible-row flush to the qualified mapping.
+ * A whole-frame flush is a correctness-first fallback, not optimized.
+ * All ownership and lifetime gates must be established outside this routine.
+ * If reset arrives mid-flush, partial output is possible: quarantine the
+ * session and require full reinitialization. Never return STATUS_PENDING. */
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS FerroxPresentQualified(FX_SHADOW_DISPLAY *shadow,FX_FRAME *frame,
+    const DXGKARG_PRESENT_DISPLAYONLY *args,unsigned verified,volatile LONG *reset)
+{
+    FX_LAYOUT layout;
+    FX_MOVE *moves=NULL;
+    FX_RECT *dirty=NULL;
+    PMDL mdl=NULL;
+    PVOID src=NULL;
+    BOOLEAN locked=FALSE;
+    NTSTATUS st=STATUS_INVALID_PARAMETER;
+    unsigned bytes,i;
+    if(!shadow || !frame || !args || !reset ||
+       KeGetCurrentIrql()!=PASSIVE_LEVEL ||
+       !fx_display_ready(verified,InterlockedCompareExchange(reset,0,0)) ||
+       !shadow->session.committed || !shadow->session.visible || shadow->session.quarantined ||
+       !frame->owned || !frame->writable || !frame->committed || !frame->visible ||
+       !frame->pixels || !shadow->shadow.pixels ||
+       ((ULONG_PTR)frame->pixels&3u) || ((ULONG_PTR)shadow->shadow.pixels&3u) ||
+       frame->pixels==shadow->shadow.pixels)return STATUS_DEVICE_NOT_READY;
+    layout=shadow->shadow.post.layout;
+    bytes=fx_surface_bytes(layout);
+    if(!bytes || frame->bytes!=bytes || shadow->shadow.bytes!=bytes ||
+       frame->post.layout.width!=layout.width || frame->post.layout.height!=layout.height ||
+       frame->post.layout.pitch!=layout.pitch || frame->post.layout.format!=layout.format ||
+       args->VidPnSourceId!=0 || args->BytesPerPixel!=4 || !args->pSource ||
+       args->Pitch<=0 || args->Flags.Value || args->NumMoves>FX_PRESENT_RECT_LIMIT ||
+       args->NumDirtyRects>FX_PRESENT_RECT_LIMIT ||
+       (args->NumMoves && !args->pMoves) || (args->NumDirtyRects && !args->pDirtyRect))return st;
+    layout.pitch=(unsigned)args->Pitch;
+    bytes=fx_surface_bytes(layout);
+    if(!bytes || (ULONG_PTR)args->pSource>MAXULONG_PTR-(bytes-1u))return st;
+    if(args->NumMoves) {
+        moves=ExAllocatePool2(POOL_FLAG_NON_PAGED,(SIZE_T)args->NumMoves*sizeof(*moves),'mxeF');
+        if(!moves){st=STATUS_INSUFFICIENT_RESOURCES;goto done;}
+    }
+    if(args->NumDirtyRects) {
+        dirty=ExAllocatePool2(POOL_FLAG_NON_PAGED,(SIZE_T)args->NumDirtyRects*sizeof(*dirty),'dxeF');
+        if(!dirty){st=STATUS_INSUFFICIENT_RESOURCES;goto done;}
+    }
+    mdl=IoAllocateMdl(args->pSource,bytes,FALSE,FALSE,NULL);
+    if(!mdl){st=STATUS_INSUFFICIENT_RESOURCES;goto done;}
+    __try {
+        for(i=0;i<args->NumMoves;++i) {
+            moves[i].x=args->pMoves[i].SourcePoint.x;
+            moves[i].y=args->pMoves[i].SourcePoint.y;
+            moves[i].dst=CaptureRect(&args->pMoves[i].DestRect);
+        }
+        for(i=0;i<args->NumDirtyRects;++i)dirty[i]=CaptureRect(&args->pDirtyRect[i]);
+        /* Dxgkrnl supplies the source pointer in this synchronous callback. */
+        MmProbeAndLockPages(mdl,KernelMode,IoReadAccess);
+        locked=TRUE;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {st=GetExceptionCode();goto done;}
+    src=MmGetSystemAddressForMdlSafe(mdl,NormalPagePriority|MdlMappingNoWrite|MdlMappingNoExecute);
+    if(!src){st=STATUS_INSUFFICIENT_RESOURCES;goto done;}
+    if(InterlockedCompareExchange(reset,0,0)){st=STATUS_DEVICE_NOT_READY;goto quarantine;}
+    if(!fx_shadow_present(shadow,(const unsigned char *)src,bytes,layout,
+        moves,args->NumMoves,dirty,args->NumDirtyRects))goto done;
+    layout=frame->post.layout;
+    for(i=0;i<layout.height;++i) {
+        if(InterlockedCompareExchange(reset,0,0)){st=STATUS_DEVICE_NOT_READY;goto quarantine;}
+        WRITE_REGISTER_BUFFER_ULONG((volatile ULONG *)(frame->pixels+i*layout.pitch),
+            (PULONG)(shadow->shadow.pixels+i*layout.pitch),layout.width);
+    }
+    if(InterlockedCompareExchange(reset,0,0)){st=STATUS_DEVICE_NOT_READY;goto quarantine;}
+    st=STATUS_SUCCESS;goto done;
+quarantine:
+    fx_shadow_quarantine(shadow);
+    frame->committed=frame->visible=0;
+done:
+    if(locked)MmUnlockPages(mdl);
+    if(mdl)IoFreeMdl(mdl);
+    if(moves)ExFreePoolWithTag(moves,'mxeF');
+    if(dirty)ExFreePoolWithTag(dirty,'dxeF');
+    return st;
+}
