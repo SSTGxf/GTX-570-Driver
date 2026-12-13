@@ -15,3 +15,6 @@ Remaining: real GF110 cold head/encoder initialization, connector-to-head proof,
 
 ### Fixed-mode set helpers
 `FerroxAssignFixedSource` and `FerroxAssignFixedTarget` create and assign one mode set using the WDDM interfaces, preserving OS-generated mode IDs and releasing untransferred objects. They require a pre-qualified fixed path and exact bounded rational timing. They must only be invoked for a non-pivot, unpinned mode set from a future cofunctional enumerator. This does not add topology creation, live CommitVidPn, scanout programming or hardware authorization. References: https://learn.microsoft.com/windows-hardware/drivers/display/enumerating-cofunctional-vidpn-source-and-target-modes and https://learn.microsoft.com/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_vidpn_assignsourcemodeset .
+
+## v0.5.1 candidates
+`FerroxEnumerateFixedModes` handles the qualified single-path case and updates unpinned, non-pivot modes and identity transform support. `FerroxCommitFixedSession` inspects pinned OS modes before committing the CPU shadow state. Both remain compile-only; no operational callback or physical scanout is enabled. Assignment failure cleanup distinguishes invalid inputs from OS-consumed mode sets. See [v0.5.1](V051.md) for open constraints.

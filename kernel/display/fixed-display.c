@@ -46,12 +46,13 @@ static int PathMatches(const D3DKMDT_VIDPN_PRESENT_PATH *p,const FX_FIXED_PATH *
 }
 
 static NTSTATUS CheckSource(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
-    const FX_FIXED_PATH *fixed,int pinned)
+    const FX_FIXED_PATH *fixed,int pinned,int *hasPinned)
 {
     D3DKMDT_HVIDPNSOURCEMODESET set=0;
     const DXGK_VIDPNSOURCEMODESET_INTERFACE *ops=NULL;
     const D3DKMDT_VIDPN_SOURCE_MODE *m=NULL;
     NTSTATUS st,release;
+    if(hasPinned)*hasPinned=0;
     st=v->pfnAcquireSourceModeSet(h,0,&set,&ops);
     if(st!=STATUS_SUCCESS)return st;
     if(!ops || !ops->pfnAcquirePinnedModeInfo || !ops->pfnReleaseModeInfo)
@@ -59,6 +60,7 @@ static NTSTATUS CheckSource(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
     else {
         st=ops->pfnAcquirePinnedModeInfo(set,&m);
         if(st==STATUS_SUCCESS) {
+            if(hasPinned)*hasPinned=m!=NULL;
             st=(m?SourceMatches(m,fixed):!pinned)?STATUS_SUCCESS:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
             if(m) {
                 release=ops->pfnReleaseModeInfo(set,m);
@@ -70,12 +72,13 @@ static NTSTATUS CheckSource(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
     return release!=STATUS_SUCCESS?release:st;
 }
 static NTSTATUS CheckTarget(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
-    const FX_FIXED_PATH *fixed,int pinned)
+    const FX_FIXED_PATH *fixed,int pinned,int *hasPinned)
 {
     D3DKMDT_HVIDPNTARGETMODESET set=0;
     const DXGK_VIDPNTARGETMODESET_INTERFACE *ops=NULL;
     const D3DKMDT_VIDPN_TARGET_MODE *m=NULL;
     NTSTATUS st,release;
+    if(hasPinned)*hasPinned=0;
     st=v->pfnAcquireTargetModeSet(h,fixed->target,&set,&ops);
     if(st!=STATUS_SUCCESS)return st;
     if(!ops || !ops->pfnAcquirePinnedModeInfo || !ops->pfnReleaseModeInfo)
@@ -83,6 +86,7 @@ static NTSTATUS CheckTarget(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
     else {
         st=ops->pfnAcquirePinnedModeInfo(set,&m);
         if(st==STATUS_SUCCESS) {
+            if(hasPinned)*hasPinned=m!=NULL;
             st=(m?TargetMatches(m,fixed):!pinned)?STATUS_SUCCESS:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
             if(m) {
                 release=ops->pfnReleaseModeInfo(set,m);
@@ -134,9 +138,9 @@ NTSTATUS FerroxInspectQualifiedVidPn(DXGKCB_QUERYVIDPNINTERFACE query,
     release=ops->pfnReleasePathInfo(top,p);
     if(release!=STATUS_SUCCESS)return release;
     if(st!=STATUS_SUCCESS)return st;
-    st=CheckSource(h,v,fixed,pinned);
+    st=CheckSource(h,v,fixed,pinned,NULL);
     if(st!=STATUS_SUCCESS)return st;
-    st=CheckTarget(h,v,fixed,pinned);
+    st=CheckTarget(h,v,fixed,pinned,NULL);
     if(st!=STATUS_SUCCESS)return st;
     r.source=0;r.target=fixed->target;r.width=fixed->layout.width;
     r.height=fixed->layout.height;r.pitch=fixed->layout.pitch;r.format=fixed->layout.format;
@@ -184,7 +188,11 @@ NTSTATUS FerroxAssignFixedSource(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
         goto done;
     }
     st=v->pfnAssignSourceModeSet(h,0,set);
-    if(st==STATUS_SUCCESS)return st;
+    /* The OS consumes the set after validating the arguments, even on
+       a pinned-mode conflict. Release only on invalid input status. */
+    if(st!=STATUS_GRAPHICS_INVALID_VIDPN &&
+       st!=STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE &&
+       st!=STATUS_GRAPHICS_INVALID_VIDPN_SOURCEMODESET)return st;
 done:
     release=v->pfnReleaseSourceModeSet(h,set);
     return release!=STATUS_SUCCESS?release:st;
@@ -227,10 +235,123 @@ NTSTATUS FerroxAssignFixedTarget(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
         goto done;
     }
     st=v->pfnAssignTargetModeSet(h,fixed->target,set);
-    if(st==STATUS_SUCCESS)return st;
+    /* The OS consumes the set after validating the arguments, even on
+       a pinned-mode conflict. Release only on invalid input status. */
+    if(st!=STATUS_GRAPHICS_INVALID_VIDPN &&
+       st!=STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET &&
+       st!=STATUS_GRAPHICS_INVALID_VIDPN_TARGETMODESET)return st;
 done:
     release=v->pfnReleaseTargetModeSet(h,set);
     return release!=STATUS_SUCCESS?release:st;
+}
+
+/* Single-path cofunctional enumeration candidate. The caller supplies a
+ * qualified fixed route and a passive-level snapshot; never called from
+ * diagnostic DDI registration. Pivots and pinned modes are preserved.
+ * On a later failure, earlier OS-owned edits belong to the rejected VidPN. */
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS FerroxEnumerateFixedModes(DXGKCB_QUERYVIDPNINTERFACE query,
+    const DXGKARG_ENUMVIDPNCOFUNCMODALITY *args,const FX_FIXED_PATH *fixed)
+{
+    const DXGK_VIDPN_INTERFACE *v=NULL;
+    const DXGK_VIDPNTOPOLOGY_INTERFACE *ops=NULL;
+    const D3DKMDT_VIDPN_PRESENT_PATH *p=NULL;
+    D3DKMDT_VIDPN_PRESENT_PATH path={0};
+    D3DKMDT_HVIDPN h;
+    D3DKMDT_HVIDPNTOPOLOGY top=0;
+    SIZE_T n=0;
+    NTSTATUS st,release;
+    int sourcePinned=0,targetPinned=0,sourcePivot=0,targetPivot=0;
+    int scalingPivot=0,rotationPivot=0,update=0;
+    if(!query || !args || !args->hConstrainingVidPn ||
+       KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
+    h=args->hConstrainingVidPn;
+    st=query(h,DXGK_VIDPN_INTERFACE_VERSION_V1,&v);
+    if(st!=STATUS_SUCCESS)return st;
+    if(!v || !v->pfnGetTopology)return STATUS_INVALID_DEVICE_STATE;
+    st=v->pfnGetTopology(h,&top,&ops);
+    if(st!=STATUS_SUCCESS)return st;
+    if(!ops || !ops->pfnGetNumPaths)return STATUS_INVALID_DEVICE_STATE;
+    st=ops->pfnGetNumPaths(top,&n);
+    if(st!=STATUS_SUCCESS || !n)return st;
+    if(n!=1 || !fx_fixed_timing_valid(fixed))
+        return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    if(!ops->pfnAcquireFirstPathInfo || !ops->pfnReleasePathInfo ||
+       !v->pfnAcquireSourceModeSet || !v->pfnReleaseSourceModeSet ||
+       !v->pfnAcquireTargetModeSet || !v->pfnReleaseTargetModeSet)
+        return STATUS_INVALID_DEVICE_STATE;
+    switch(args->EnumPivotType) {
+    case D3DKMDT_EPT_NOPIVOT:break;
+    case D3DKMDT_EPT_VIDPNSOURCE:
+        if(args->EnumPivot.VidPnSourceId!=0)return STATUS_INVALID_PARAMETER;
+        sourcePivot=1;break;
+    case D3DKMDT_EPT_VIDPNTARGET:
+        if(args->EnumPivot.VidPnTargetId!=fixed->target)return STATUS_INVALID_PARAMETER;
+        targetPivot=1;break;
+    case D3DKMDT_EPT_SCALING:
+    case D3DKMDT_EPT_ROTATION:
+        if(args->EnumPivot.VidPnSourceId!=0 || args->EnumPivot.VidPnTargetId!=fixed->target)
+            return STATUS_INVALID_PARAMETER;
+        scalingPivot=args->EnumPivotType==D3DKMDT_EPT_SCALING;
+        rotationPivot=args->EnumPivotType==D3DKMDT_EPT_ROTATION;break;
+    default:return STATUS_INVALID_PARAMETER;
+    }
+    st=ops->pfnAcquireFirstPathInfo(top,&p);
+    if(st!=STATUS_SUCCESS)return st;
+    if(!p)return STATUS_INVALID_DEVICE_STATE;
+    path=*p;
+    release=ops->pfnReleasePathInfo(top,p);
+    if(release!=STATUS_SUCCESS)return release;
+    if(!PathMatches(&path,fixed,0))return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    st=CheckSource(h,v,fixed,0,&sourcePinned);
+    if(st!=STATUS_SUCCESS)return st;
+    st=CheckTarget(h,v,fixed,0,&targetPinned);
+    if(st!=STATUS_SUCCESS)return st;
+    if(!scalingPivot && path.ContentTransformation.Scaling==D3DKMDT_VPPS_UNPINNED) {
+        RtlZeroMemory(&path.ContentTransformation.ScalingSupport,
+            sizeof(path.ContentTransformation.ScalingSupport));
+        path.ContentTransformation.ScalingSupport.Identity=1;update=1;
+    }
+    if(!rotationPivot && path.ContentTransformation.Rotation==D3DKMDT_VPPR_UNPINNED) {
+        RtlZeroMemory(&path.ContentTransformation.RotationSupport,
+            sizeof(path.ContentTransformation.RotationSupport));
+        path.ContentTransformation.RotationSupport.Identity=1;update=1;
+    }
+    if(update && !ops->pfnUpdatePathSupportInfo)return STATUS_INVALID_DEVICE_STATE;
+    if(!sourcePinned && !sourcePivot) {
+        st=FerroxAssignFixedSource(h,v,fixed);
+        if(st!=STATUS_SUCCESS)return st;
+    }
+    if(!targetPinned && !targetPivot) {
+        st=FerroxAssignFixedTarget(h,v,fixed);
+        if(st!=STATUS_SUCCESS)return st;
+    }
+    return update?ops->pfnUpdatePathSupportInfo(top,&path):STATUS_SUCCESS;
+}
+
+/* Candidate commit/visibility bridge, deliberately detached from live
+ * DDIs. It changes software session metadata only. The future adapter
+ * owner must serialize with present/reset and hold all hardware gates. */
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS FerroxCommitFixedSession(DXGKCB_QUERYVIDPNINTERFACE query,
+    D3DKMDT_HVIDPN h,FX_SHADOW_DISPLAY *shadow,unsigned verified,volatile LONG *reset)
+{
+    FX_PATH_REQUEST path={0};
+    unsigned n=0;
+    NTSTATUS st;
+    if(!shadow || !reset || KeGetCurrentIrql()!=PASSIVE_LEVEL ||
+       !fx_display_ready(verified,InterlockedCompareExchange(reset,0,0)))
+        return STATUS_DEVICE_NOT_READY;
+    st=FerroxInspectQualifiedVidPn(query,h,&shadow->session.path,1,&path,&n);
+    if(st!=STATUS_SUCCESS)return st;
+    if(InterlockedCompareExchange(reset,0,0)) {
+        fx_shadow_quarantine(shadow);return STATUS_DEVICE_NOT_READY;
+    }
+    if(!fx_shadow_commit(shadow,&path,n))return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    if(InterlockedCompareExchange(reset,0,0)) {
+        fx_shadow_quarantine(shadow);return STATUS_DEVICE_NOT_READY;
+    }
+    return STATUS_SUCCESS;
 }
 
 static void *MapWritePost(unsigned long long address,unsigned bytes)

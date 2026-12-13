@@ -10,7 +10,7 @@ typedef enum {
 
 static __inline int fx_transition(FX_PHASE *phase, FX_EVENT event)
 {
-    if (*phase == FxRemoved) return 0;
+    if (!phase || *phase < FxAdded || *phase >= FxRemoved) return 0;
     if (*phase == FxProbing && event != FxFail) return 0;
     switch (event) {
     case FxBegin:
@@ -28,7 +28,8 @@ static __inline int fx_transition(FX_PHASE *phase, FX_EVENT event)
         *phase = FxQuiesced;
         break;
     case FxResume:
-        if (*phase == FxQuiesced) *phase = FxStopped;
+        if (*phase != FxQuiesced) return 0;
+        *phase = FxStopped;
         break;
     case FxRemove:
         *phase = FxRemoved;

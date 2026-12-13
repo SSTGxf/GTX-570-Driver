@@ -110,9 +110,11 @@ static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RE
     if (info.PhysicalDeviceObject != pdo || !CollectRanges(info.TranslatedResourceList, out))
         return STATUS_DEVICE_CONFIGURATION_ERROR;
 
+    if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
     status = dx->DxgkCbReadDeviceSpace(dx->DeviceHandle, DXGK_WHICHSPACE_CONFIG,
         &pci, 0, sizeof(pci), &bytes);
     if (!NT_SUCCESS(status)) return status;
+    if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
     if (bytes != sizeof(pci)) return STATUS_DEVICE_DATA_ERROR;
     if (!ferrox_pci_match(pci.VendorID, pci.DeviceID, pci.BaseClass) ||
         pci.SubClass != 0 || (pci.HeaderType & 0x7f)) return STATUS_NOT_SUPPORTED;

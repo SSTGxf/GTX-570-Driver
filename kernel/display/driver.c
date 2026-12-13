@@ -212,8 +212,10 @@ static NTSTATUS Power(PVOID context, ULONG uid, DEVICE_POWER_STATE state, POWER_
     if (state < PowerDeviceD0 || state > PowerDeviceD3) return STATUS_INVALID_PARAMETER;
     if (uid != DISPLAY_ADAPTER_HW_ID) return STATUS_SUCCESS; // No active child to power.
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
-    if (fx_transition(&a->phase, state == PowerDeviceD0 ? FxResume : FxSuspend))
-        InvalidateDisplay(a);
+    // Always discard cached state on a power notification. Returning
+    // NOT_SUPPORTED does not prove hardware stayed in D0.
+    (void)fx_transition(&a->phase, state == PowerDeviceD0 ? FxResume : FxSuspend);
+    InvalidateDisplay(a);
     FerroxRecordTrace(a,FxTracePower,STATUS_NOT_SUPPORTED,(ULONG)state,0);
     Leave(a);
     // Gate access conservatively. No GF110 power programming or resume yet.

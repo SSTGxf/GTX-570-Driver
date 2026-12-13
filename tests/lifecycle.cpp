@@ -3,6 +3,8 @@
 int main()
 {
     FX_PHASE phase = FxAdded;
+    CHECK(!fx_transition(nullptr, FxBegin));
+    CHECK(!fx_transition(&phase, FxResume));
     CHECK(!fx_transition(&phase, FxFail));
     CHECK(fx_transition(&phase, FxBegin));
     CHECK(!fx_transition(&phase, FxBegin));
