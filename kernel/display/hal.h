@@ -92,7 +92,7 @@ static BOOLEAN CollectRanges(PCM_RESOURCE_LIST list, FX_RESOURCES *out)
 }
 
 _IRQL_requires_(PASSIVE_LEVEL)
-static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RESOURCES *out)
+static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RESOURCES *out, volatile LONG *reset)
 {
     DXGK_DEVICE_INFO info = {0};
     PCI_COMMON_CONFIG pci = {0};
@@ -104,6 +104,7 @@ static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RE
 
     C_ASSERT(PAGE_SIZE == 4096 && FERROX_PMC_BOOT0 == 0);
     C_ASSERT(sizeof(pci) == 256 && PCI_CAPABILITY_ID_POWER_MANAGEMENT == 1);
+    if (!reset || InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
     status = dx->DxgkCbGetDeviceInformation(dx->DeviceHandle, &info);
     if (!NT_SUCCESS(status)) return status;
     if (info.PhysicalDeviceObject != pdo || !CollectRanges(info.TranslatedResourceList, out))
@@ -123,17 +124,24 @@ static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RE
     out->device = pci.DeviceID;
     bar = pci.u.type0.BaseAddresses[0];
     if (!bar || (bar & (PAGE_SIZE - 1))) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
     status = TranslatePage(pdo, bar, &cpu);
     if (!NT_SUCCESS(status)) return status;
     barRange=ferrox_bar0(bar,(ULONGLONG)cpu.QuadPart,out->ranges,out->count);
     if (!barRange) return STATUS_DEVICE_CONFIGURATION_ERROR;
     out->barRaw=bar;out->barCpu=(ULONGLONG)cpu.QuadPart;out->barLength=barRange->length;
 
+    if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
     page = MmMapIoSpaceEx(cpu, PAGE_SIZE, PAGE_READONLY | PAGE_NOCACHE);
     if (!page) return STATUS_INSUFFICIENT_RESOURCES;
+    if (InterlockedCompareExchange(reset,0,0)) {
+        MmUnmapIoSpace((PVOID)page, PAGE_SIZE);
+        return STATUS_DEVICE_NOT_READY;
+    }
     boot = READ_REGISTER_ULONG(page);
     out->boot0 = boot;
     MmUnmapIoSpace((PVOID)page, PAGE_SIZE);
+    if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
     DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_INFO_LEVEL,
         "Ferrox PCI %04x:%04x BAR0 translated BOOT0=%08lx chipset=%03lx\n",
         pci.VendorID, pci.DeviceID, boot, (boot >> 20) & 0x1ff);

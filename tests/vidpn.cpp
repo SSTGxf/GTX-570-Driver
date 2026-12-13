@@ -8,6 +8,11 @@ int main()
     CHECK(!fx_path_supported(&f, &p, 1));
     f.ready = 1; f.target = 3; f.layout = {1920,1080,7680,FxBgrx};
     CHECK(fx_path_supported(&f, &p, 1));
+    CHECK(!fx_fixed_timing_valid(&f));
+    f.pixelHz=148500000;f.totalX=2200;f.totalY=1125;
+    CHECK(fx_fixed_timing_valid(&f));
+    f.totalX=1919;CHECK(!fx_fixed_timing_valid(&f));f.totalX=2200;
+    f.totalY=0xffffffffu;CHECK(!fx_fixed_timing_valid(&f));f.totalY=1125;
     CHECK(!fx_path_supported(&f, &p, 2));
     CHECK(!fx_path_supported(&f, nullptr, 1));
     p.source = 1; CHECK(!fx_path_supported(&f,&p,1)); p.source = 0;

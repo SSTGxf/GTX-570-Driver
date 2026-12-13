@@ -20,7 +20,7 @@ typedef struct {
     volatile LONG resetRequested;
     ULONG traceId;
     FX_TRACE trace;
-    FX_SENSOR_CACHE sensors; /* No hardware sensor backend enabled. */
+    FX_SENSOR_CACHE sensors; /* No persistent live sampling backend. */
     POST_DISPLAY display;
     FX_TOPOLOGY topology;
     FX_DDC ddc; // No hardware callbacks until board validation.
@@ -44,7 +44,7 @@ static VOID FerroxRecordTrace(ADAPTER *a, FX_TRACE_EVENT event, NTSTATUS status,
 // before freeing the nonpaged context. No queued work or callback retention.
 static BOOLEAN Enter(ADAPTER *a)
 {
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !ExAcquireRundownProtection(&a->lifetime))
+    if (!a || KeGetCurrentIrql() != PASSIVE_LEVEL || !ExAcquireRundownProtection(&a->lifetime))
         return FALSE;
     KeWaitForSingleObject(&a->mutex, Executive, KernelMode, FALSE, NULL);
     return TRUE;
@@ -100,6 +100,7 @@ static VOID InvalidateDisplay(ADAPTER *a)
 static NTSTATUS Add(PDEVICE_OBJECT pdo, PVOID *context)
 {
     ADAPTER *a;
+    if (!context) return STATUS_INVALID_PARAMETER;
     *context = NULL;
     if (!pdo || KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
     a = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*a), 'xreF');
@@ -125,8 +126,9 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
     int sampled;
     NTSTATUS status = STATUS_INVALID_DEVICE_STATE;
     UNREFERENCED_PARAMETER(start);
+    if (views) *views = 0;
+    if (children) *children = 0;
     if (!context || !views || !children) return STATUS_INVALID_PARAMETER;
-    *views = *children = 0;
     if (!dx || dx->Size < RTL_SIZEOF_THROUGH_FIELD(DXGKRNL_INTERFACE, DxgkCbReadDeviceSpace) ||
         !dx->DxgkCbReadDeviceSpace || !dx->DxgkCbGetDeviceInformation || !Enter(a))
         return STATUS_INVALID_DEVICE_STATE;
@@ -137,7 +139,7 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
     if (fx_transition(&a->phase, FxBegin)) {
         RtlZeroMemory(&resources,sizeof(resources));
         FerroxRecordTrace(a,FxTraceStart,STATUS_SUCCESS,0,0);
-        status = IdentifyAdapter(dx, a->pdo, &resources);
+        status = IdentifyAdapter(dx, a->pdo, &resources, &a->resetRequested);
         FerroxRecordTrace(a,FxTraceIdentify,status,resources.device,resources.boot0);
         if (NT_SUCCESS(status)) {
             verified |= FxGateIdentity;
@@ -194,7 +196,7 @@ static NTSTATUS Stop(PVOID context)
 static NTSTATUS Remove(PVOID context)
 {
     ADAPTER *a = context;
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    if (!a || KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
     ExWaitForRundownProtectionRelease(&a->lifetime);
     fx_transition(&a->phase, FxRemove);
     InvalidateDisplay(a);
@@ -221,6 +223,7 @@ static NTSTATUS Power(PVOID context, ULONG uid, DEVICE_POWER_STATE state, POWER_
 static NTSTATUS ReleaseDisplay(PVOID context, UINT target, DXGK_DISPLAY_INFORMATION *info)
 {
     UNREFERENCED_PARAMETER(target);
+    if (!info) return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(info, sizeof(*info));
     // No verified active path. Decline handoff so Dxgkrnl performs ordinary stop.
     (void)Stop(context);
@@ -236,7 +239,7 @@ static VOID Reset(PVOID context)
     ADAPTER *a = context;
     /* Nonpaged context, no wait, no MMIO and no claimed hardware reset.
      * Dxgkrnl must keep the adapter context alive for this callback. */
-    InterlockedExchange(&a->resetRequested, 1);
+    if (a) InterlockedExchange(&a->resetRequested, 1);
 }
 static VOID Unload(VOID) {}
 static BOOLEAN Interrupt(PVOID context, ULONG number) { return FALSE; }

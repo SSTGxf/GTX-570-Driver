@@ -47,6 +47,16 @@ static __inline int fx_fixed_path(FX_FIXED_PATH *out, const FX_FRAME *frame,
     return 1;
 }
 
+/* Validate timing for native mode-set construction. Use exact rational
+ * frequencies, not rounded integer Hz. Bound the denominator to UINT32. */
+static __inline int fx_fixed_timing_valid(const FX_FIXED_PATH *fixed)
+{
+    return fixed && fixed->ready && fx_surface_bytes(fixed->layout) &&
+        fixed->pixelHz && fixed->totalX >= fixed->layout.width &&
+        fixed->totalY >= fixed->layout.height && fixed->totalX &&
+        fixed->totalY <= 0xffffffffu / fixed->totalX;
+}
+
 /* Reject cloning, transforms, unverified routes and arbitrary mode changes.
  * This checks a proposed fixed-mode path, not hardware timing programming. */
 static __inline int fx_path_supported(const FX_FIXED_PATH *fixed,

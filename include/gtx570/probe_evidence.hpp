@@ -11,7 +11,8 @@ namespace ferrox {
 enum class ProbeVerdict { incomplete, rejected, identity_only, identity_and_post, invalid };
 struct ProbeEvidence {
     std::uint64_t last{};
-    std::uint32_t step{};
+    std::uint32_t step{},nativeSeen{},adapter{};
+    bool removed{};
     bool bad{},identity{},post{},result{};
     ProbeVerdict verdict{ProbeVerdict::incomplete};
     void accept(const TraceLine &t)
@@ -22,9 +23,12 @@ struct ProbeEvidence {
             bad=true;verdict=ProbeVerdict::invalid;return;
         }
         last=t.seq;
+        if(!adapter) adapter=t.id;
+        if(!t.id || adapter!=t.id || removed) {bad=true;verdict=ProbeVerdict::invalid;return;}
         if(t.reset) {bad=true;verdict=ProbeVerdict::invalid;return;}
         if(result) {
-            if(t.event==6 || t.event==7 || t.event==8) return;
+            if(t.event==6 || t.event==7) return;
+            if(t.event==8 && t.status==0) {removed=true;return;}
             bad=true;verdict=ProbeVerdict::invalid;return;
         }
         bool ok=false;
@@ -36,7 +40,19 @@ struct ProbeEvidence {
             if(t.status==0 && !identity) {bad=true;verdict=ProbeVerdict::invalid;return;}
             step=3;ok=true;
         } else if(step==3 && identity && t.event>=10 && t.event<=13) {
-            ok=true; // Optional native observations do not qualify display gates.
+            // Native observations are optional, but a duplicate singleton,
+            // impossible successful value or nonzero failed value is invalid.
+            const unsigned bit=1u<<(t.event-10u);
+            ok=t.event==13 || !(nativeSeen&bit);
+            nativeSeen|=bit;
+            if(t.event==10 && t.status==0)
+                ok=ok && t.x && t.x<=24576 && !(t.x%64) && t.y && t.y<=6;
+            if(t.event==11 && t.status==0)
+                ok=ok && t.x && t.x<=150 && !t.y;
+            if(t.event==12 && t.status==0)
+                ok=ok && t.x<=65535 && t.y;
+            if(t.event>=10 && t.event<=12 && t.status!=0)
+                ok=ok && !t.x && !t.y;
         } else if(step==3 && identity && t.event==4) {
             post=t.status==0 && t.x && t.y && t.x<=16384 && t.y<=16384;
             if(t.status==0 && !post) {bad=true;verdict=ProbeVerdict::invalid;return;}

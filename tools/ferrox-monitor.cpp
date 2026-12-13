@@ -60,5 +60,13 @@ int main(int argc,char **argv)
     for(const auto &entry:evidence)
         std::cerr<<"Adapter "<<entry.first<<": "<<ferrox::probe_verdict_name(entry.second.verdict)
                  <<" (diagnostic evidence only)\n";
-    return valid?0:1;
+    // Nonzero for unusable captures so CI/lab automation cannot mistake
+    // a printed verdict for a successful qualification.
+    if(!valid || missing || malformed) return 1;
+    for(const auto &entry:evidence) {
+        const auto v=entry.second.verdict;
+        if(v!=ferrox::ProbeVerdict::identity_only &&
+           v!=ferrox::ProbeVerdict::identity_and_post) return 1;
+    }
+    return 0;
 }

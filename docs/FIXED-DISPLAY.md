@@ -12,3 +12,6 @@ https://learn.microsoft.com/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dx
 https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/nf-wdm-mmprobeandlockpages
 
 Remaining: real GF110 cold head/encoder initialization, connector-to-head proof, pad ownership, native power/reset, safe handoff, creation/assignment of source and target mode sets and the live DDI wiring. The code cannot honestly be called a functioning display driver until those are implemented and exercised in a controlled lab.
+
+### Fixed-mode set helpers
+`FerroxAssignFixedSource` and `FerroxAssignFixedTarget` create and assign one mode set using the WDDM interfaces, preserving OS-generated mode IDs and releasing untransferred objects. They require a pre-qualified fixed path and exact bounded rational timing. They must only be invoked for a non-pivot, unpinned mode set from a future cofunctional enumerator. This does not add topology creation, live CommitVidPn, scanout programming or hardware authorization. References: https://learn.microsoft.com/windows-hardware/drivers/display/enumerating-cofunctional-vidpn-source-and-target-modes and https://learn.microsoft.com/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_vidpn_assignsourcemodeset .

@@ -27,5 +27,25 @@ int main()
     forged.accept(t(3,3,0,0x1081,0x0c800000));
     forged.accept(t(4,4,0xc00000a3));forged.accept(t(5,5,0,1,0x1fe));
     CHECK(forged.verdict==ProbeVerdict::invalid);
+    auto identified=[&](){
+        ProbeEvidence a;a.accept(t(1,1));a.accept(t(2,2));
+        a.accept(t(3,3,0,0x1081,0x0c800000));return a;
+    };
+    auto validNative=identified();
+    validNative.accept(t(4,10,0,1280,5));
+    validNative.accept(t(5,11,0,42,0));
+    validNative.accept(t(6,12,0,0,100));
+    validNative.accept(t(7,4,0xc00000a3));
+    validNative.accept(t(8,5,0xc00000a3,1,0x1fe));
+    CHECK(validNative.verdict==ProbeVerdict::identity_only);
+    auto duplicate=identified();duplicate.accept(t(4,10,0,1280,5));
+    duplicate.accept(t(5,10,0,1280,5));
+    CHECK(duplicate.verdict==ProbeVerdict::invalid);
+    auto impossible=identified();impossible.accept(t(4,11,0,151,0));
+    CHECK(impossible.verdict==ProbeVerdict::invalid);
+    auto badFailed=identified();badFailed.accept(t(4,12,0xc00000a3,1,0));
+    CHECK(badFailed.verdict==ProbeVerdict::invalid);
+    validNative.accept(t(9,8));validNative.accept(t(10,6));
+    CHECK(validNative.verdict==ProbeVerdict::invalid);
     return 0;
 }

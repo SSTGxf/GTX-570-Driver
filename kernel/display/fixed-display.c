@@ -121,7 +121,7 @@ NTSTATUS FerroxInspectQualifiedVidPn(DXGKCB_QUERYVIDPNINTERFACE query,
     if(!ops || !ops->pfnGetNumPaths)return STATUS_INVALID_DEVICE_STATE;
     st=ops->pfnGetNumPaths(top,&n);
     if(st!=STATUS_SUCCESS || !n)return st;
-    if(n!=1 || !fixed || !fixed->ready || !fx_surface_bytes(fixed->layout))
+    if(n!=1 || !fx_fixed_timing_valid(fixed))
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     if(!ops->pfnAcquireFirstPathInfo || !ops->pfnReleasePathInfo ||
        !v->pfnAcquireSourceModeSet || !v->pfnReleaseSourceModeSet ||
@@ -142,6 +142,95 @@ NTSTATUS FerroxInspectQualifiedVidPn(DXGKCB_QUERYVIDPNINTERFACE query,
     r.height=fixed->layout.height;r.pitch=fixed->layout.pitch;r.format=fixed->layout.format;
     r.identityScaling=r.identityRotation=r.defaultGamma=r.noProtection=1;
     *out=r;*count=1;return STATUS_SUCCESS;
+}
+
+/* Populate and assign one unpinned, non-pivot mode set. The future
+ * cofunctional callback must establish the topology and select which set
+ * may be replaced. Successful AddMode/AssignModeSet transfers ownership.
+ * These functions remain outside the diagnostic SYS. */
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS FerroxAssignFixedSource(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
+    const FX_FIXED_PATH *fixed)
+{
+    D3DKMDT_HVIDPNSOURCEMODESET set=0;
+    const DXGK_VIDPNSOURCEMODESET_INTERFACE *ops=NULL;
+    D3DKMDT_VIDPN_SOURCE_MODE *m=NULL;
+    D3DKMDT_GRAPHICS_RENDERING_FORMAT *g;
+    NTSTATUS st,release;
+    if(!h || !v || !fx_fixed_timing_valid(fixed) ||
+       KeGetCurrentIrql()!=PASSIVE_LEVEL || !v->pfnCreateNewSourceModeSet ||
+       !v->pfnAssignSourceModeSet || !v->pfnReleaseSourceModeSet)
+        return STATUS_INVALID_PARAMETER;
+    st=v->pfnCreateNewSourceModeSet(h,0,&set,&ops);
+    if(st!=STATUS_SUCCESS)return st;
+    if(!ops || !ops->pfnCreateNewModeInfo || !ops->pfnAddMode ||
+       !ops->pfnReleaseModeInfo){st=STATUS_INVALID_DEVICE_STATE;goto done;}
+    st=ops->pfnCreateNewModeInfo(set,&m);
+    if(st!=STATUS_SUCCESS)goto done;
+    if(!m){st=STATUS_INVALID_DEVICE_STATE;goto done;}
+    m->Type=D3DKMDT_RMT_GRAPHICS;
+    g=&m->Format.Graphics;
+    RtlZeroMemory(g,sizeof(*g));
+    g->PrimSurfSize.cx=g->VisibleRegionSize.cx=fixed->layout.width;
+    g->PrimSurfSize.cy=g->VisibleRegionSize.cy=fixed->layout.height;
+    g->Stride=fixed->layout.pitch;
+    g->PixelFormat=fixed->layout.format==FxBgra?D3DDDIFMT_A8R8G8B8:D3DDDIFMT_X8R8G8B8;
+    g->ColorBasis=D3DKMDT_CB_SRGB;
+    g->PixelValueAccessMode=D3DKMDT_PVAM_DIRECT;
+    st=ops->pfnAddMode(set,m);
+    if(st!=STATUS_SUCCESS){
+        release=ops->pfnReleaseModeInfo(set,m);
+        if(release!=STATUS_SUCCESS)st=release;
+        goto done;
+    }
+    st=v->pfnAssignSourceModeSet(h,0,set);
+    if(st==STATUS_SUCCESS)return st;
+done:
+    release=v->pfnReleaseSourceModeSet(h,set);
+    return release!=STATUS_SUCCESS?release:st;
+}
+
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS FerroxAssignFixedTarget(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
+    const FX_FIXED_PATH *fixed)
+{
+    D3DKMDT_HVIDPNTARGETMODESET set=0;
+    const DXGK_VIDPNTARGETMODESET_INTERFACE *ops=NULL;
+    D3DKMDT_VIDPN_TARGET_MODE *m=NULL;
+    D3DKMDT_VIDEO_SIGNAL_INFO *s;
+    NTSTATUS st,release;
+    if(!h || !v || !fx_fixed_timing_valid(fixed) ||
+       KeGetCurrentIrql()!=PASSIVE_LEVEL || !v->pfnCreateNewTargetModeSet ||
+       !v->pfnAssignTargetModeSet || !v->pfnReleaseTargetModeSet)
+        return STATUS_INVALID_PARAMETER;
+    st=v->pfnCreateNewTargetModeSet(h,fixed->target,&set,&ops);
+    if(st!=STATUS_SUCCESS)return st;
+    if(!ops || !ops->pfnCreateNewModeInfo || !ops->pfnAddMode ||
+       !ops->pfnReleaseModeInfo){st=STATUS_INVALID_DEVICE_STATE;goto done;}
+    st=ops->pfnCreateNewModeInfo(set,&m);
+    if(st!=STATUS_SUCCESS)goto done;
+    if(!m){st=STATUS_INVALID_DEVICE_STATE;goto done;}
+    s=&m->VideoSignalInfo;
+    RtlZeroMemory(s,sizeof(*s));
+    s->VideoStandard=D3DKMDT_VSS_OTHER;
+    s->ActiveSize.cx=fixed->layout.width;s->ActiveSize.cy=fixed->layout.height;
+    s->TotalSize.cx=fixed->totalX;s->TotalSize.cy=fixed->totalY;
+    s->PixelRate=fixed->pixelHz;
+    s->HSyncFreq.Numerator=fixed->pixelHz;s->HSyncFreq.Denominator=fixed->totalX;
+    s->VSyncFreq.Numerator=fixed->pixelHz;s->VSyncFreq.Denominator=fixed->totalX*fixed->totalY;
+    s->ScanLineOrdering=D3DDDI_VSSLO_PROGRESSIVE;
+    m->Preference=D3DKMDT_MP_NOTPREFERRED;
+    st=ops->pfnAddMode(set,m);
+    if(st!=STATUS_SUCCESS){
+        release=ops->pfnReleaseModeInfo(set,m);
+        if(release!=STATUS_SUCCESS)st=release;
+        goto done;
+    }
+    st=v->pfnAssignTargetModeSet(h,fixed->target,set);
+    if(st==STATUS_SUCCESS)return st;
+done:
+    release=v->pfnReleaseTargetModeSet(h,set);
+    return release!=STATUS_SUCCESS?release:st;
 }
 
 static void *MapWritePost(unsigned long long address,unsigned bytes)

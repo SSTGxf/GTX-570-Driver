@@ -10,6 +10,7 @@ static VOID DiscoverOutputs(ADAPTER *a, DXGKRNL_INTERFACE *dx, unsigned device)
     UCHAR *rom;
     NTSTATUS status;
     RtlZeroMemory(&a->topology, sizeof(a->topology));
+    if (InterlockedCompareExchange(&a->resetRequested,0,0)) return;
     status = dx->DxgkCbReadDeviceSpace(dx->DeviceHandle, DXGK_WHICHSPACE_ROM,
         header, 0, sizeof(header), &bytes);
     if (status != STATUS_SUCCESS || bytes != sizeof(header) ||
@@ -17,15 +18,21 @@ static VOID DiscoverOutputs(ADAPTER *a, DXGKRNL_INTERFACE *dx, unsigned device)
     size = 512u * header[2];
     rom = ExAllocatePool2(POOL_FLAG_PAGED, size, 'breF');
     if (!rom) return;
+    if (InterlockedCompareExchange(&a->resetRequested,0,0)) {
+        ExFreePoolWithTag(rom, 'breF');return;
+    }
     bytes = 0;
     status = dx->DxgkCbReadDeviceSpace(dx->DeviceHandle, DXGK_WHICHSPACE_ROM,
         rom, 0, size, &bytes);
-    if (status == STATUS_SUCCESS && bytes == size &&
+    if (!InterlockedCompareExchange(&a->resetRequested,0,0) &&
+        status == STATUS_SUCCESS && bytes == size &&
         fx_discover(&a->topology, rom, bytes, device)) {
         unsigned i;
         for (i = 0; i < a->topology.count; ++i) {
             const FX_TARGET *t = &a->topology.targets[i];
-            FX_LINK link = fx_poll_monitor(&a->topology, t->id, &a->ddc, &a->scratch);
+            FX_LINK link;
+            if (InterlockedCompareExchange(&a->resetRequested,0,0)) break;
+            link = fx_poll_monitor(&a->topology, t->id, &a->ddc, &a->scratch);
             FerroxRecordTrace(a,FxTraceHpd,link==FxUnobserved?STATUS_DEVICE_NOT_READY:STATUS_SUCCESS,t->id,(ULONG)link);
             DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_INFO_LEVEL,
                 "Ferrox DCB target=%u connector=%u heads=%x CCB=%u method=%u bus=%u HPDmask=%x resolved=%u link=%u\n",
