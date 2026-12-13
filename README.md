@@ -4,6 +4,9 @@ Built for forgotten silicon.
 
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
 
+## v0.5.2 development (fixed-display integration candidate)
+[Version 0.5.2](docs/V052.md) adds a single-path pinned VidPN recommendation and native scanout session ownership, commit, visibility, presentation and teardown candidates. The fixed-display unit is still not linked into the active diagnostic SYS. A physical desktop has not been demonstrated.
+
 ## v0.5.1 development (diagnostic candidate, not a functioning display driver)
 [Version 0.5.1](docs/V051.md) adds compile-only fixed-path cofunctional mode enumeration, pinned/pivot preservation, candidate session commit, mode-set lifetime corrections, stricter power-cache invalidation and a diagnostic monitor CLI regression test. No physical hardware test has occurred; StartDevice still refuses success.
 

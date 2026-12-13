@@ -18,3 +18,6 @@ Remaining: real GF110 cold head/encoder initialization, connector-to-head proof,
 
 ## v0.5.1 candidates
 `FerroxEnumerateFixedModes` handles the qualified single-path case and updates unpinned, non-pivot modes and identity transform support. `FerroxCommitFixedSession` inspects pinned OS modes before committing the CPU shadow state. Both remain compile-only; no operational callback or physical scanout is enabled. Assignment failure cleanup distinguishes invalid inputs from OS-consumed mode sets. See [v0.5.1](V051.md) for open constraints.
+
+## v0.5.2
+Single-path recommendation and pinning plus a native scanout owner candidate now connect mapping, CPU shadow, commit, visibility, present and teardown. The owner is not yet wired to live DDIs, and external reset/removal synchronization and qualification remain mandatory. See [V052](V052.md).
