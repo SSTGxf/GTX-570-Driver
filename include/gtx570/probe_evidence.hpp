@@ -35,6 +35,8 @@ struct ProbeEvidence {
                 ferrox_boot0_match(t.y);
             if(t.status==0 && !identity) {bad=true;verdict=ProbeVerdict::invalid;return;}
             step=3;ok=true;
+        } else if(step==3 && identity && t.event>=10 && t.event<=13) {
+            ok=true; // Optional native observations do not qualify display gates.
         } else if(step==3 && identity && t.event==4) {
             post=t.status==0 && t.x && t.y && t.x<=16384 && t.y<=16384;
             if(t.status==0 && !post) {bad=true;verdict=ProbeVerdict::invalid;return;}

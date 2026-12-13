@@ -2,6 +2,7 @@
 #include <ntddk.h>
 #include <dispmprt.h>
 #include "hal.h"
+#include "native.h"
 #include "post.h"
 #include "../../include/gtx570/ddc.h"
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WIN8);
@@ -118,7 +119,10 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
 {
     ADAPTER *a = context;
     FX_RESOURCES resources;
-    unsigned verified = 0;
+    FX_HW_PROBE probe;
+    FX_NATIVE_IO nativeIo;
+    unsigned verified = 0, x = 0, y = 0;
+    int sampled;
     NTSTATUS status = STATUS_INVALID_DEVICE_STATE;
     UNREFERENCED_PARAMETER(start);
     if (!context || !views || !children) return STATUS_INVALID_PARAMETER;
@@ -137,7 +141,21 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         FerroxRecordTrace(a,FxTraceIdentify,status,resources.device,resources.boot0);
         if (NT_SUCCESS(status)) {
             verified |= FxGateIdentity;
+            probe.pdo=a->pdo;probe.dx=dx;probe.resources=&resources;probe.reset=&a->resetRequested;
+            nativeIo.context=&probe;nativeIo.read=ReadNativeRegister;
+            sampled=fx_native_vram(&nativeIo,&x,&y);
+            FerroxRecordTrace(a,FxTraceVram,sampled?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
+                sampled?x:0,sampled?y:0);
+            x=y=0;sampled=fx_native_temperature(&nativeIo,&x);
+            FerroxRecordTrace(a,FxTraceTemperature,sampled?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
+                sampled?x:0,0);
+            x=y=0;sampled=fx_native_tach(&nativeIo,&x,&y);
+            FerroxRecordTrace(a,FxTraceTach,sampled?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
+                sampled?x:0,sampled?y:0);
+            /* Read-only, stack-scoped GPIO backend. No DDC writes. */
+            a->ddc.context=&nativeIo;a->ddc.sample=SampleNativeHpd;
             DiscoverOutputs(a, dx, resources.device);
+            RtlZeroMemory(&a->ddc,sizeof(a->ddc));
             /* A reset observed before ownership acquisition cancels it. */
             if (InterlockedCompareExchange(&a->resetRequested, 0, 0))
                 status = STATUS_DEVICE_NOT_READY;

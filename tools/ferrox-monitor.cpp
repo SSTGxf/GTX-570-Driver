@@ -47,11 +47,16 @@ int main(int argc,char **argv)
             if(t.status==0xc00000bbu) std::cout<<" [diagnostic refusal or unsupported hardware]";
         }
         if(t.event==7) std::cout<<" requested-power-state="<<t.x;
+        if(t.event==10 && t.status==0) std::cout<<" controller-reported-MiB="<<t.x<<" active-partitions="<<t.y;
+        if(t.event==11 && t.status==0) std::cout<<" candidate-temperature-C="<<t.x;
+        if(t.event==12 && t.status==0) std::cout<<" raw-tach-count="<<t.x<<" period="<<t.y;
+        if(t.event==13) std::cout<<" DCB-target="<<t.x<<" HPD-state="<<t.y;
+        if(t.event>=10 && t.event<=13 && t.status!=0) std::cout<<" [unavailable]";
         std::cout<<'\n'<<std::flush;
     }
     if(input->bad()) {std::cerr<<"Input read failure\n";return 2;}
     std::cerr<<"Records="<<valid<<" sequence-gaps="<<missing<<" malformed="<<malformed
-             <<"\nTemperature, clocks, VRAM, fan, power and utilization: unavailable.\n";
+             <<"\nNative readings above are one-shot diagnostic candidates, not validated live metrics. Clocks, RPM, power and utilization: unavailable.\n";
     for(const auto &entry:evidence)
         std::cerr<<"Adapter "<<entry.first<<": "<<ferrox::probe_verdict_name(entry.second.verdict)
                  <<" (diagnostic evidence only)\n";

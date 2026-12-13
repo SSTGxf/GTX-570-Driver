@@ -22,3 +22,5 @@ Roll back the target through Device Manager or select the backed-up driver. Iden
 
 ## V0.5.0-rc1 evidence capture
 Run `ferrox-monitor.exe capture.txt` on a complete, single-driver-load debugger capture. Its per-adapter diagnostic verdict requires a contiguous Add/Start/Identify/POST/StartResult sequence, matching GF110 identity and coherent gates. Missing POST is a legitimate diagnostic outcome, not desktop qualification. Capture reset or missing events as failures requiring investigation. Preserve raw logs and package hash. No GPU stress test, sensor setup, live scanout or native submission is approved by this procedure.
+
+The updated native backend reads additional whitelisted BAR0 pages. Re-review the exact commit and all register access before any lab binding. Candidate HPD, VRAM, thermal and tach observations do not establish display readiness.

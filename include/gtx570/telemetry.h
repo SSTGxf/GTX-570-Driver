@@ -40,7 +40,8 @@ static __inline int fx_vram_headroom(const FX_METRICS *m, unsigned long long *ou
 
 typedef enum {
     FxTraceAdd=1, FxTraceStart, FxTraceIdentify, FxTracePost, FxTraceStartResult,
-    FxTraceStop, FxTracePower, FxTraceRemove, FxTracePresentRejected
+    FxTraceStop, FxTracePower, FxTraceRemove, FxTracePresentRejected,
+    FxTraceVram, FxTraceTemperature, FxTraceTach, FxTraceHpd
 } FX_TRACE_EVENT;
 typedef struct {
     unsigned long long count;

@@ -6,6 +6,8 @@
 typedef struct {
     FERROX_RANGE ranges[FERROX_MAX_RANGES];
     unsigned count, device, boot0;
+    unsigned barRaw, barLength;
+    ULONGLONG barCpu;
 } FX_RESOURCES;
 
 static IO_COMPLETION_ROUTINE BusQueryComplete;
@@ -97,6 +99,7 @@ static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RE
     PHYSICAL_ADDRESS cpu = {0};
     ULONG bytes = 0, bar, boot;
     volatile ULONG *page;
+    const FERROX_RANGE *barRange;
     NTSTATUS status;
 
     C_ASSERT(PAGE_SIZE == 4096 && FERROX_PMC_BOOT0 == 0);
@@ -122,8 +125,9 @@ static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RE
     if (!bar || (bar & (PAGE_SIZE - 1))) return STATUS_DEVICE_CONFIGURATION_ERROR;
     status = TranslatePage(pdo, bar, &cpu);
     if (!NT_SUCCESS(status)) return status;
-    if (!ferrox_bar0(bar, (ULONGLONG)cpu.QuadPart, out->ranges, out->count))
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    barRange=ferrox_bar0(bar,(ULONGLONG)cpu.QuadPart,out->ranges,out->count);
+    if (!barRange) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    out->barRaw=bar;out->barCpu=(ULONGLONG)cpu.QuadPart;out->barLength=barRange->length;
 
     page = MmMapIoSpaceEx(cpu, PAGE_SIZE, PAGE_READONLY | PAGE_NOCACHE);
     if (!page) return STATUS_INSUFFICIENT_RESOURCES;

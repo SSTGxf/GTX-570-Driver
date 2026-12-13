@@ -11,3 +11,5 @@ Event 5 includes a verified-prerequisite bitmask in x and missing-prerequisite b
 V0.4.9 adds a typed sensor backend/cache contract, no physical sensor implementation. Event 9 records rejected presentation counts in x/y. All live metrics remain unavailable.
 
 V0.5.0-rc1 adds per-adapter diagnostic evidence classification to the host viewer. A matching trace does not authenticate a capture, prove safe device binding or establish live scanout. Actual temperature remains unavailable: Nouveau maps GF110 to the GT215 thermal implementation using G84 temperature reads, which require verified fuse availability and sensor initialization; do not perform sensor configuration during a read-only probe. Reference: https://codebrowser.dev/linux/linux/drivers/gpu/drm/nouveau/nvkm/engine/device/base.c.html and https://codebrowser.dev/linux/linux/drivers/gpu/drm/nouveau/nvkm/subdev/therm/g84.c.html .
+
+Native diagnostic backend adds optional events 10–13: controller-reported MiB and partition count; candidate temperature in Celsius; raw tach count and period; DCB target and HPD state. A failed event is unavailable. No live polling or calibrated RPM. See NATIVE-GF110.md.

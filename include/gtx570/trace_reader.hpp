@@ -40,7 +40,7 @@ inline bool parse_trace(std::string_view line, TraceLine &out)
                   line.substr(end).find_first_not_of(" \t\r\n")!=std::string_view::npos)
             return false;
     }
-    if(!v[1] || v[2]<1 || v[2]>9 || v[4]>5 || v[5]>1) return false;
+    if(!v[1] || v[2]<1 || v[2]>13 || v[4]>5 || v[5]>1) return false;
     out={static_cast<std::uint32_t>(v[0]),static_cast<std::uint32_t>(v[2]),
          static_cast<std::uint32_t>(v[3]),static_cast<std::uint32_t>(v[4]),
          static_cast<std::uint32_t>(v[5]),static_cast<std::uint32_t>(v[6]),
@@ -57,7 +57,7 @@ inline TraceOrder trace_order(std::uint64_t prev,std::uint64_t next)
 inline const char *event_name(std::uint32_t event)
 {
     constexpr const char *names[]={"unknown","add","start","identify","post",
-        "start-result","stop","power","remove","present-rejected"};
+        "start-result","stop","power","remove","present-rejected","vram-probe","temperature-probe","tach-probe","hpd-probe"};
     return event<sizeof(names)/sizeof(*names)?names[event]:names[0];
 }
 }
