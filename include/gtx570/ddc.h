@@ -3,7 +3,7 @@
 
 /* E-DDC combined transfer, 7-bit addresses. Backend must serialize the bus,
  * use repeated STARTs, final NACK/STOP and enforce the transaction timeout.
- * Return exact read count or a negative error. No MMIO backend enabled. */
+ * Return exact read count or a negative error. No active DDC write backend enabled. */
 typedef struct {
     unsigned address, length;
     unsigned char *data;

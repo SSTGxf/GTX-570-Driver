@@ -55,7 +55,7 @@ jobs:
             }
             Export-Certificate -Cert $cert -FilePath out/Ferrox.cer
           } finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey }
-          Remove-Item out/driver.obj
+          Remove-Item out/driver.obj,out/native-ddc.obj
           Copy-Item build/Release/ferrox-monitor.exe out/ferrox-monitor.exe
           $imports = dumpbin /imports "$pkg\Ferrox.sys"
           if ($LASTEXITCODE -or !($imports -match "MmMapIoSpaceEx") -or !($imports -match "MmUnmapIoSpace")) { throw "Missing MMIO functions" }
