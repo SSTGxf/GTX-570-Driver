@@ -282,7 +282,7 @@ NTSTATUS FerroxRecommendFixedVidPn(DXGKCB_QUERYVIDPNINTERFACE query,
     st=v->pfnGetTopology(h,&top,&ops);
     if(st!=STATUS_SUCCESS)return st;
     if(!ops || !ops->pfnGetNumPaths || !ops->pfnCreateNewPathInfo ||
-       !ops->pfnAddPath || !ops->pfnReleasePathInfo)return STATUS_INVALID_DEVICE_STATE;
+       !ops->pfnAddPath)return STATUS_INVALID_DEVICE_STATE;
     st=ops->pfnGetNumPaths(top,&n);
     if(st!=STATUS_SUCCESS)return st;
     if(n)return STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN;
@@ -303,11 +303,10 @@ NTSTATUS FerroxRecommendFixedVidPn(DXGKCB_QUERYVIDPNINTERFACE query,
     path->Content=D3DKMDT_VPPC_GRAPHICS;
     path->CopyProtection.CopyProtectionType=D3DKMDT_VPPMT_NOPROTECTION;
     path->GammaRamp.Type=D3DDDI_GAMMARAMP_DEFAULT;
+    /* The VidPN manager owns the path after AddPath is called. Do not
+       release it again on failure; see the WDK ReleasePathInfo contract. */
     st=ops->pfnAddPath(top,path);
-    if(st!=STATUS_SUCCESS) {
-        NTSTATUS release=ops->pfnReleasePathInfo(top,path);
-        return release!=STATUS_SUCCESS?release:st;
-    }
+    if(st!=STATUS_SUCCESS)return st;
     st=AssignFixedSource(h,v,fixed,1);
     if(st!=STATUS_SUCCESS)return st;
     st=AssignFixedTarget(h,v,fixed,1);

@@ -37,8 +37,11 @@ static __inline int fx_native_allowed(unsigned reg)
 }
 static __inline int fx_native_read(const FX_NATIVE_IO *io,unsigned reg,unsigned *v)
 {
-    return io && io->read && v && fx_native_allowed(reg) &&
-        io->read(io->context,reg,v) && *v!=~0u;
+    unsigned sample=~0u;
+    if(!io || !io->read || !v || !fx_native_allowed(reg) ||
+       !io->read(io->context,reg,&sample) || sample==~0u)return 0;
+    *v=sample;
+    return 1;
 }
 /* Return -1 for unavailable. Require GPIO configured as input; a pin
  * driven by the GPU is not a valid external HPD observation. */

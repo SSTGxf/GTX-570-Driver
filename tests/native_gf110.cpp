@@ -7,6 +7,11 @@ static int read_reg(void *c,unsigned r,unsigned *out)
     auto it=m.find(r);if(it==m.end())return 0;
     *out=it->second;return 1;
 }
+static int failed_read(void *,unsigned,unsigned *out)
+{
+    *out=123u;return 0;
+}
+static int empty_read(void *,unsigned,unsigned *) {return 1;}
 int main()
 {
     std::map<unsigned,unsigned> m;FX_NATIVE_IO io{&m,read_reg};
@@ -17,6 +22,12 @@ int main()
     m[0xe284]=0;CHECK(fx_native_gpio(&io,31)==0);
     m[0xe284]=6u<<28;CHECK(fx_native_gpio(&io,31)==-1);
     m[0xe284]=~0u;CHECK(fx_native_gpio(&io,31)==-1);
+    a=42;CHECK(!fx_native_read(&io,0xe284,&a) && a==42);
+    FX_NATIVE_IO failure{nullptr,failed_read},empty{nullptr,empty_read};
+    CHECK(!fx_native_read(&failure,0xe284,&a) && a==42);
+    CHECK(!fx_native_read(&empty,0xe284,&a) && a==42);
+    CHECK(!fx_native_read(&io,0,&a) && a==42);
+    m[0xe284]=0;CHECK(fx_native_read(&io,0xe284,&a) && a==0);
     m[FX_GF110_FBP_COUNT]=6;m[FX_GF110_FBP_DISABLED]=1u<<3;
     for(unsigned i=0;i<6;++i) if(i!=3)m[FX_GF110_FBPA_BASE+i*4096]=256;
     CHECK(fx_native_vram(&io,&a,&b) && a==1280 && b==5);
