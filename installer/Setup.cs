@@ -7,6 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Windows.Forms;
 using System.Drawing;
 using System.Collections.Generic;
+using System.Text;
 
 internal static class Setup {
     private static readonly string[] Names = {
@@ -63,16 +64,25 @@ internal static class Setup {
             throw;
         }
     }
-    private static bool ExactCertInStore(StoreName name, X509Certificate2 cert) {
-        using (var store = new X509Store(name, StoreLocation.LocalMachine)) {
-            store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
-            foreach (X509Certificate2 candidate in store.Certificates) {
-                using (candidate) {
-                    if (String.Equals(candidate.Thumbprint,cert.Thumbprint,StringComparison.OrdinalIgnoreCase) &&
-                        Convert.ToBase64String(candidate.RawData)==Convert.ToBase64String(cert.RawData)) return true;
+    private static bool ExactCertInStore(StoreName name, StoreLocation location, X509Certificate2 cert) {
+        using (var store = new X509Store(name, location)) {
+            try { store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly); }
+            catch(CryptographicException e) {
+                // A store may not exist yet. Access denied or other failures
+                // must still be reported, never treated as trusted.
+                uint code=unchecked((uint)e.HResult);
+                if(code==0x80092004u || code==0x80070002u)return false;
+                throw;
+            }
+            var matches=store.Certificates.Find(X509FindType.FindByThumbprint,cert.Thumbprint,false);
+            bool exact=false;
+            foreach(X509Certificate2 candidate in matches) {
+                using(candidate) {
+                    if(String.Equals(candidate.Thumbprint,cert.Thumbprint,StringComparison.OrdinalIgnoreCase) &&
+                        Convert.ToBase64String(candidate.RawData)==Convert.ToBase64String(cert.RawData))exact=true;
                 }
             }
-            return false;
+            return exact;
         }
     }
     private static X509Certificate2 ReadSigningCertificate(string root) {
@@ -95,29 +105,56 @@ internal static class Setup {
         } catch {cert.Dispose();throw;}
     }
     private static bool SigningPreflight(string root, out string detail) {
-        using(var cert=ReadSigningCertificate(root)) {
-            if(DateTime.Now<cert.NotBefore || DateTime.Now>cert.NotAfter) {
-                detail="Signing certificate is not currently valid.";return false;
-            }
-            bool rootTrusted=ExactCertInStore(StoreName.Root,cert);
-            bool publisherTrusted=ExactCertInStore(StoreName.TrustedPublisher,cert);
-            if(!rootTrusted || !publisherTrusted) {
-                detail="0x800B0109 / certificate trust not established.\r\n"+
-                    "Local Computer Root: "+(rootTrusted?"present":"missing")+
-                    "; Trusted Publishers: "+(publisherTrusted?"present":"missing")+
-                    "\r\nCertificate thumbprint: "+cert.Thumbprint+
-                    "\r\nUse BRINGUP.md and SIGNING.md on a separately prepared test Windows installation. No trust settings were changed.";
-                return false;
-            }
-            using(var chain=new X509Chain(true)) {
-                chain.ChainPolicy.RevocationMode=X509RevocationMode.NoCheck; // self-signed isolated-lab cert only
-                chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.3"));
-                if(!chain.Build(cert)) {
-                    detail="Certificate chain rejected by local machine policy. No trust settings changed.";return false;
+        var report=new StringBuilder();
+        string step="verify extracted payload";
+        try {
+            foreach(string name in new[]{"package/Ferrox.inf","package/Ferrox.sys","package/Ferrox.cat","Ferrox.cer"})
+                CheckFile(root,name);
+            report.AppendLine("Package integrity: passed");
+            step="read public signing certificate";
+            using(var cert=ReadSigningCertificate(root)) {
+                report.AppendLine("Certificate: "+cert.Thumbprint);
+                report.AppendLine("Subject: "+cert.Subject);
+                report.AppendLine("Validity: "+cert.NotBefore.ToUniversalTime().ToString("u")+" to "+cert.NotAfter.ToUniversalTime().ToString("u"));
+                if(DateTime.Now<cert.NotBefore || DateTime.Now>cert.NotAfter) {
+                    report.AppendLine("BLOCKED: signing certificate is not currently valid.");
+                    detail=report.ToString();return false;
                 }
+                step="read Local Computer Root";
+                bool rootTrusted=ExactCertInStore(StoreName.Root,StoreLocation.LocalMachine,cert);
+                report.AppendLine("Local Computer Root: "+(rootTrusted?"present":"missing"));
+                step="read Local Computer Trusted Publishers";
+                bool publisherTrusted=ExactCertInStore(StoreName.TrustedPublisher,StoreLocation.LocalMachine,cert);
+                report.AppendLine("Local Computer Trusted Publishers: "+(publisherTrusted?"present":"missing"));
+                if(!rootTrusted || !publisherTrusted) {
+                    step="inspect Current User stores (diagnostic only)";
+                    try {
+                        report.AppendLine("Current User Root: "+(ExactCertInStore(StoreName.Root,StoreLocation.CurrentUser,cert)?"present":"missing"));
+                        report.AppendLine("Current User Trusted Publishers: "+(ExactCertInStore(StoreName.TrustedPublisher,StoreLocation.CurrentUser,cert)?"present":"missing"));
+                    } catch(Exception e) {report.AppendLine("Current User inspection unavailable: "+e.Message);}
+                    report.AppendLine("BLOCKED: 0x800B0109 / exact lab certificate trust not established in Local Computer stores.");
+                    report.AppendLine("Use the CER from this exact build; see SIGNING.md. No trust settings changed.");
+                    detail=report.ToString();return false;
+                }
+                step="validate machine certificate chain";
+                using(var chain=new X509Chain(true)) {
+                    chain.ChainPolicy.RevocationMode=X509RevocationMode.NoCheck;
+                    chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.3"));
+                    bool valid=chain.Build(cert);
+                    report.AppendLine("Machine chain: "+(valid?"valid":"rejected"));
+                    foreach(X509ChainStatus status in chain.ChainStatus)
+                        report.AppendLine(status.Status+": "+status.StatusInformation.Trim());
+                    if(!valid){detail=report.ToString();return false;}
+                }
+                report.AppendLine("Lab trust preflight passed. Windows still decides staging and kernel load eligibility.");
+                detail=report.ToString();return true;
             }
-            detail="Lab certificate is present and its chain validates. Windows still decides driver signing and kernel load eligibility.";
-            return true;
+        } catch(Exception e) {
+            report.AppendLine("BLOCKED at "+step);
+            report.AppendLine(e.GetType().FullName+" (0x"+unchecked((uint)e.HResult).ToString("X8")+")");
+            report.AppendLine(e.Message);
+            report.AppendLine("No trust settings changed.");
+            detail=report.ToString();return false;
         }
     }
     private static void Log(string root,string message) {
@@ -138,10 +175,23 @@ internal static class Setup {
             catch { return 1; }
             finally { if(test != null) Directory.Delete(test,true); }
         }
+        if(args.Length==2 && (args[0]=="--expect-trusted" || args[0]=="--expect-untrusted")) {
+            string test=null;
+            try {
+                test=Extract();string detail;
+                bool actual=SigningPreflight(test,out detail);
+                File.WriteAllText(args[1],detail);
+                bool expected=args[0]=="--expect-trusted";
+                // Negative test must be a genuine missing-store verdict,
+                // not an exception or corrupted package.
+                return actual==expected && (expected || detail.Contains("0x800B0109 / exact lab certificate"))?0:1;
+            } catch(Exception e) {File.WriteAllText(args[1],e.ToString());return 1;}
+            finally {if(test!=null)Directory.Delete(test,true);}
+        }
         if (args.Length != 0) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        var form = new Form { Text = "Ferrox v0.5.4 | Diagnostic Setup", ClientSize = new Size(530,505),
+        var form = new Form { Text = "Ferrox v0.5.5 | Diagnostic Setup", ClientSize = new Size(530,505),
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
         var title = new Label { Text = "FERROX", Font = new Font("Segoe UI",23,FontStyle.Bold), AutoSize = true, Location = new Point(22,16) };
         var description = new Label { Location = new Point(25,70), Size = new Size(480,115), Font = new Font("Segoe UI",10),
@@ -167,7 +217,7 @@ internal static class Setup {
             try {
                 string detail;
                 bool ready=SigningPreflight(folder,out detail);
-                status.Text=ready?"Certificate preflight passed. Stage the package next.":"Certificate preflight blocked. See signing instructions.";
+                status.Text=ready?"Certificate preflight passed. Stage the package next.":"Certificate preflight blocked. See detailed setup-log.txt.";
                 Log(folder,detail);
                 MessageBox.Show(form,detail,"Driver signing preflight",MessageBoxButtons.OK,ready?MessageBoxIcon.Information:MessageBoxIcon.Warning);
             } catch(Exception e) {MessageBox.Show(form,e.Message,"Signing check failed",MessageBoxButtons.OK,MessageBoxIcon.Error);}
@@ -178,7 +228,8 @@ internal static class Setup {
             try {
                 string detail;
                 if(!SigningPreflight(folder,out detail)) {
-                    status.Text="Staging blocked: certificate trust check failed.";
+                    status.Text="Staging blocked: signing preflight failed. See setup-log.txt.";
+                    Log(folder,detail);
                     MessageBox.Show(form,detail,"Driver signing preflight",MessageBoxButtons.OK,MessageBoxIcon.Warning);return;
                 }
                 // Do not change certificate or boot policy; Windows enforces driver trust.
@@ -205,7 +256,7 @@ internal static class Setup {
             if(MessageBox.Show(form,"This attempts to bind the intentionally failing diagnostic driver to a single secondary GTX 570. Only use an independently reviewed isolated Windows lab with debugger, recovery media, image backup and existing test trust. Continue to the hardware check and second confirmation?", "Diagnostic binding",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
             try {
                 string detail;
-                if(!SigningPreflight(folder,out detail)) {bind.Enabled=false;MessageBox.Show(form,detail,"Driver signing preflight",MessageBoxButtons.OK,MessageBoxIcon.Warning);return;}
+                if(!SigningPreflight(folder,out detail)) {Log(folder,detail);bind.Enabled=false;MessageBox.Show(form,detail,"Driver signing preflight",MessageBoxButtons.OK,MessageBoxIcon.Warning);return;}
                 foreach(string n in new[]{"package/Ferrox.inf","package/Ferrox.sys","package/Ferrox.cat","FerroxLabBind.exe"}) {
                     using(Stream a=Open(n))
                     using(Stream b=File.OpenRead(Path.Combine(folder,n.Replace('/',Path.DirectorySeparatorChar))))

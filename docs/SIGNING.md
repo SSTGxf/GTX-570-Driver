@@ -32,3 +32,8 @@ Normal push and pull request builds keep using a per-run certificate. Only a man
 For normal distribution, obtain Microsoft driver signing via the Hardware Developer Program and qualify the operational driver. No test-certificate workflow grants normal production kernel trust.
 
 For v0.5.4 manual dispatch, select `persistent_lab_signing` to require the configured lab identity. The build fails if the required secrets are missing. Normal push builds still use an ephemeral certificate. This option does not provision a certificate or establish trust on a test computer.
+
+## v0.5.5
+The GUI records preflight details in setup-log.txt, including the exact failing step and HRESULT if an exception occurs. Current User trust is reported for diagnosis, but never substitutes for Local Computer trust. The signing-diagnostics CI artifact contains the untrusted/trusted self-test reports and Windows staging output when available. A green job requires real staging on the disposable Windows runner; no device is bound.
+
+To provision a persistent lab identity once, a repository maintainer may run the reviewed script `scripts/New-LabSigningIdentity.ps1 -PublicCertificatePath <new-file.cer>` on a dedicated signing workstation with GitHub CLI authenticated. The script refuses to overwrite existing secrets. Keep the public CER for independent fingerprint verification; do not share private keys. Dispatch the WDK workflow manually on main with `persistent_lab_signing` enabled. Only those builds use the provisioned identity; push builds still use ephemeral signing. The installer never establishes trust automatically.
