@@ -3,6 +3,9 @@
 #include <windows.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
+#include <cfg.h>
+#include <algorithm>
+#include <iterator>
 #include "../include/gtx570/install_policy.h"
 #include <newdev.h>
 #include <initguid.h>
@@ -173,6 +176,50 @@ static bool restoreOriginal(const std::wstring& id,const std::wstring& old,bool 
         actual==id && _wcsicmp(currentInf(verify.h,check).c_str(),old.c_str())==0 &&
         providerIs(verify.h,check,L"NVIDIA") && healthy(check);
 }
+static int inspect() {
+    if(!primaryIsAmd()){std::wcout<<L"AMD primary display not verified.\n";return 3;}
+    DeviceSet set{SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY,nullptr,nullptr,DIGCF_PRESENT)};
+    SP_DEVINFO_DATA d={};std::wstring id;
+    if(set.h==INVALID_HANDLE_VALUE || !selectTarget(set.h,d,id)){
+        std::wcout<<L"Exactly one present matching GTX 570 required.\n";return 3;
+    }
+    std::wcout<<L"AMD primary verified.\nGTX 570: "<<id<<L"\nCurrent INF: "<<currentInf(set.h,d)<<L"\n";
+    return providerIs(set.h,d,L"NVIDIA") && healthy(d)?0:3;
+}
+static bool sameFile(const fs::path& a,const fs::path& b) {
+    if(!fs::is_regular_file(a) || !fs::is_regular_file(b) || fs::file_size(a)!=fs::file_size(b))return false;
+    std::ifstream x(a,std::ios::binary),y(b,std::ios::binary);
+    if(!x || !y)return false;
+    return std::equal(std::istreambuf_iterator<char>(x),std::istreambuf_iterator<char>(),
+                      std::istreambuf_iterator<char>(y),std::istreambuf_iterator<char>()) && !x.bad() && !y.bad();
+}
+static int unstage(const fs::path& inf) {
+    // Never remove a selected driver. Restrict removal to a unique package
+    // with an exact INF, SYS and CAT match in the Windows driver store.
+    if(inspect()!=0 || !inf.is_absolute() || _wcsicmp(inf.filename().c_str(),L"Ferrox.inf")!=0)return 3;
+    wchar_t windows[MAX_PATH]={};
+    UINT n=GetWindowsDirectoryW(windows,MAX_PATH);
+    if(!n || n>=MAX_PATH)return 3;
+    fs::path selected;
+    for(const auto& entry:fs::directory_iterator(fs::path(windows)/L"INF")) {
+        const auto name=entry.path().filename().wstring();
+        if(!oemInf(name) || !sameFile(inf,entry.path()))continue;
+        wchar_t store[1024]={};
+        if(!SetupGetInfDriverStoreLocationW(entry.path().c_str(),nullptr,nullptr,store,1024,nullptr))continue;
+        const fs::path stored(store);
+        if(!sameFile(inf,stored) ||
+           !sameFile(inf.parent_path()/L"Ferrox.sys",stored.parent_path()/L"Ferrox.sys") ||
+           !sameFile(inf.parent_path()/L"Ferrox.cat",stored.parent_path()/L"Ferrox.cat"))continue;
+        if(!selected.empty()){std::wcerr<<L"Ambiguous staged package. No removal.\n";return 9;}
+        selected=entry.path().filename();
+    }
+    if(selected.empty()){std::wcerr<<L"No unique exact staged package found. No removal.\n";return 9;}
+    if(inspect()!=0)return 9;
+    if(!SetupUninstallOEMInfW(selected.c_str(),0,nullptr)){fail(L"Non-forced package removal refused");return 9;}
+    if(fs::exists(fs::path(windows)/L"INF"/selected)){std::wcerr<<L"Package removal unverified.\n";return 9;}
+    std::wcout<<L"Exact Ferrox package removed.\n";
+    return 0;
+}
 static int run(const fs::path& inf) {
     if(!primaryIsAmd()) { std::wcerr<<L"Requires a local AMD primary display. No changes.\n";return 3; }
     if(!inf.is_absolute() || !fs::is_regular_file(inf) ||
@@ -227,7 +274,11 @@ int wmain(int argc,wchar_t** argv) {
             oemInf(L"oem42.inf") && !oemInf(L"oem.inf") &&
             !oemInf(L"oem1.inf.bak") ? 0:1;
     int result=2;
-    try {if(argc==2)result=run(fs::path(argv[1]));}
+    try {
+        if(argc==2 && std::wstring(argv[1])==L"--inspect")return inspect();
+        if(argc==3 && std::wstring(argv[1])==L"--unstage")return unstage(fs::path(argv[2]));
+        if(argc==2)result=run(fs::path(argv[1]));
+    }
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';result=7;}
     std::wcout<<L"\nPress Enter to close. No automatic retry or reboot.\n";
     std::wstring line;std::getline(std::wcin,line);

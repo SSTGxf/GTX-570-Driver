@@ -22,6 +22,8 @@ int main(int argc,char **argv)
         ferrox::TraceLine t{};
         if(!ferrox::parse_trace(line,t)) {
             if(line.find("FerroxTrace ")!=std::string::npos) ++malformed;
+            if(line.find("FerroxInit v=1 ")!=std::string::npos)
+                std::cout<<line<<" [unqualified initialization evidence]\n";
             continue;
         }
         evidence[t.id].accept(t);

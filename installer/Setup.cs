@@ -120,6 +120,16 @@ internal static class Setup {
             return true;
         }
     }
+    private static void Log(string root,string message) {
+        if(root==null)return;
+        try { File.AppendAllText(Path.Combine(root,"setup-log.txt"),DateTime.UtcNow.ToString("o")+" "+message+Environment.NewLine); }
+        catch(IOException) { } catch(UnauthorizedAccessException) { }
+    }
+    private static void CheckFile(string root,string name) {
+        using(Stream a=Open(name))
+        using(Stream b=File.OpenRead(Path.Combine(root,name.Replace('/',Path.DirectorySeparatorChar))))
+            if(Digest(a)!=Digest(b))throw new IOException("Payload changed: "+name);
+    }
     [STAThread]
     private static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--self-test") {
@@ -131,7 +141,7 @@ internal static class Setup {
         if (args.Length != 0) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        var form = new Form { Text = "Ferrox v0.5.4 | Diagnostic Setup", ClientSize = new Size(530,410),
+        var form = new Form { Text = "Ferrox v0.5.4 | Diagnostic Setup", ClientSize = new Size(530,505),
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
         var title = new Label { Text = "FERROX", Font = new Font("Segoe UI",23,FontStyle.Bold), AutoSize = true, Location = new Point(22,16) };
         var description = new Label { Location = new Point(25,70), Size = new Size(480,115), Font = new Font("Segoe UI",10),
@@ -141,11 +151,14 @@ internal static class Setup {
         var open = new Button { Text = "Open folder", Location = new Point(360,195), Size = new Size(140,37), Enabled = false };
         var bind = new Button { Text = "Attempt diagnostic driver install (lab only)", Location = new Point(25,242), Size = new Size(475,37), Enabled = false };
         var trust = new Button { Text = "Check certificate trust", Location = new Point(25,286), Size = new Size(475,35), Enabled = false };
-        var status = new Label { Location = new Point(25,328), Size = new Size(480,68), Text = "Ready. No driver changes have been made." };
+        var inspect = new Button { Text = "Check GTX 570 and original driver", Location = new Point(25,328), Size = new Size(475,35), Enabled = false };
+        var remove = new Button { Text = "Remove staged Ferrox package (lab only)", Location = new Point(25,370), Size = new Size(475,35), Enabled = false };
+        var status = new Label { Location = new Point(25,420), Size = new Size(480,68), Text = "Step 1: Install local package. No driver changes have been made." };
         string folder = null;
         install.Click += delegate {
             try {
-                folder = Extract(); install.Enabled = false; stage.Enabled = true; open.Enabled = true; trust.Enabled = true; bind.Enabled = false;
+                folder = Extract(); install.Enabled = false; stage.Enabled = true; open.Enabled = true; trust.Enabled = true; inspect.Enabled = true; bind.Enabled = false;
+                Log(folder,"Package extracted and verified");
                 status.Text = "Package installed locally. No driver has been bound.";
             } catch(Exception e) { MessageBox.Show(form,e.Message,"Setup failed",MessageBoxButtons.OK,MessageBoxIcon.Error); }
         };
@@ -155,6 +168,7 @@ internal static class Setup {
                 string detail;
                 bool ready=SigningPreflight(folder,out detail);
                 status.Text=ready?"Certificate preflight passed. Stage the package next.":"Certificate preflight blocked. See signing instructions.";
+                Log(folder,detail);
                 MessageBox.Show(form,detail,"Driver signing preflight",MessageBoxButtons.OK,ready?MessageBoxIcon.Information:MessageBoxIcon.Warning);
             } catch(Exception e) {MessageBox.Show(form,e.Message,"Signing check failed",MessageBoxButtons.OK,MessageBoxIcon.Error);}
         };
@@ -180,6 +194,8 @@ internal static class Setup {
                     if(p==null) throw new InvalidOperationException("Could not start PnPUtil.");
                     p.WaitForExit();
                     bind.Enabled = p.ExitCode==0;
+                    remove.Enabled = p.ExitCode==0;
+                    Log(folder,"Driver staging exit "+p.ExitCode);
                     status.Text = p.ExitCode==0 ? "Staged only. Follow BRINGUP.md for approved manual binding and rollback."
                         : "Staging failed (exit " + p.ExitCode + "). No security settings changed.";
                 }
@@ -204,10 +220,40 @@ internal static class Setup {
                         p.ExitCode==8 ? "RESTORATION UNVERIFIED. Follow BRINGUP.md. Do not retry." :
                         "Diagnostic helper exit "+p.ExitCode+". Inspect console and binding record.";
                     bind.Enabled=false;
+                    if(p.ExitCode!=0)remove.Enabled=false;
+                    Log(folder,"Diagnostic binding helper exit "+p.ExitCode);
                 }
-            } catch(Exception e) {MessageBox.Show(form,e.Message,"Binding failed",MessageBoxButtons.OK,MessageBoxIcon.Error);}
+            } catch(Exception e) {bind.Enabled=false;remove.Enabled=false;Log(folder,e.Message);MessageBox.Show(form,e.Message,"Binding failed",MessageBoxButtons.OK,MessageBoxIcon.Error);}
         };
-        form.Controls.AddRange(new Control[]{title,description,install,stage,open,bind,trust,status});
+        inspect.Click += delegate {
+            try {
+                CheckFile(folder,"FerroxLabBind.exe");
+                var psi=new ProcessStartInfo(Path.Combine(folder,"FerroxLabBind.exe"),"--inspect") {
+                    UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true
+                };
+                using(Process p=Process.Start(psi)) {
+                    if(p==null)throw new IOException("Cannot start device inspection.");
+                    string result=p.StandardOutput.ReadToEnd();p.WaitForExit();
+                    Log(folder,"Target check exit "+p.ExitCode+" "+result);
+                    status.Text=p.ExitCode==0?"Target check passed. Original NVIDIA driver started.":"Target check blocked. See details.";
+                    MessageBox.Show(form,result,"GTX 570 inspection");
+                }
+            } catch(Exception e) {Log(folder,e.Message);MessageBox.Show(form,e.Message,"Device inspection failed");}
+        };
+        remove.Click += delegate {
+            if(MessageBox.Show(form,"Remove only the exact staged Ferrox package? The original NVIDIA driver must be healthy. Backup and logs are kept. No forced removal or reboot.","Remove diagnostic package",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            try {
+                foreach(string n in new[]{"package/Ferrox.inf","package/Ferrox.sys","package/Ferrox.cat","FerroxLabBind.exe"})CheckFile(folder,n);
+                var psi=new ProcessStartInfo(Path.Combine(folder,"FerroxLabBind.exe"),"--unstage \""+Path.Combine(folder,"package","Ferrox.inf")+"\"") {UseShellExecute=true,Verb="runas"};
+                using(Process p=Process.Start(psi)) {
+                    if(p==null)throw new IOException("Cannot start package removal.");
+                    p.WaitForExit();Log(folder,"Package removal exit "+p.ExitCode);
+                    status.Text=p.ExitCode==0?"Ferrox package removed. Backup and logs retained.":"Removal refused or unverified. See BRINGUP.md.";
+                    if(p.ExitCode==0){remove.Enabled=false;bind.Enabled=false;}
+                }
+            } catch(Exception e) {Log(folder,e.Message);MessageBox.Show(form,e.Message,"Package removal failed");}
+        };
+        form.Controls.AddRange(new Control[]{title,description,install,stage,open,bind,trust,inspect,remove,status});
         Application.Run(form);
         return 0;
     }
