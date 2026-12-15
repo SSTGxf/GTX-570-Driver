@@ -143,14 +143,21 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         FerroxRecordTrace(a,FxTraceStart,STATUS_SUCCESS,0,0);
         status = IdentifyAdapter(dx, a->pdo, &resources, &a->resetRequested);
         FerroxRecordTrace(a,FxTraceIdentify,status,resources.device,resources.boot0);
+        DbgPrintEx(DPFLTR_IHVVIDEO_ID,DPFLTR_INFO_LEVEL,
+            "FerroxIdentify step=%u status=%08x\\n",resources.identifyStep,(UINT)status);
         if (fx_init_identity(&init, NT_SUCCESS(status))) {
             verified |= FxGateIdentity;
+            FerroxRecordTrace(a,FxTraceBoard,STATUS_SUCCESS,
+                (resources.subsystemDevice<<16)|resources.subsystemVendor,resources.revision);
             FerroxRecordTrace(a,FxTracePcie,resources.linkValid?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
                 resources.link.generation,resources.link.width);
             FerroxRecordTrace(a,FxTracePcieMax,resources.linkValid?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
                 resources.link.maxGeneration,resources.link.maxWidth);
             probe.pdo=a->pdo;probe.dx=dx;probe.resources=&resources;probe.reset=&a->resetRequested;
             nativeIo.context=&probe;nativeIo.read=ReadNativeRegister;
+            sampled=fx_native_engines(&nativeIo,&x,&y);
+            FerroxRecordTrace(a,FxTraceEngines,sampled?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
+                sampled?x:0,sampled?y:0);
             sampled=fx_native_vram(&nativeIo,&x,&y);
             FerroxRecordTrace(a,FxTraceVram,sampled?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
                 sampled?x:0,sampled?y:0);

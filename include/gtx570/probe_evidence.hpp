@@ -3,6 +3,7 @@
 #include "gf110_probe.h"
 #include "display_gate.h"
 #include "pcie_link.h"
+#include "native_gf110.h"
 
 namespace ferrox {
 /* A diagnostic verdict is deliberately not a display/driver qualification.
@@ -42,7 +43,7 @@ struct ProbeEvidence {
                 ferrox_boot0_match(t.y);
             if(t.status==0 && !identity) {bad=true;verdict=ProbeVerdict::invalid;return;}
             step=3;ok=true;
-        } else if(step==3 && identity && t.event>=10 && t.event<=15) {
+        } else if(step==3 && identity && t.event>=10 && t.event<=18) {
             // Native observations are optional, but a duplicate singleton,
             // impossible successful value or nonzero failed value is invalid.
             const unsigned bit=1u<<(t.event-10u);
@@ -56,6 +57,10 @@ struct ProbeEvidence {
                 ok=ok && t.x<=65535 && t.y;
             if(t.event>=10 && t.event<=12 && t.status!=0)
                 ok=ok && !t.x && !t.y;
+            if(t.event>=16 && t.status!=0)ok=ok && !t.x && !t.y;
+            if(t.event==16 && t.status==0)ok=ok && t.y<=255;
+            if(t.event==17 && t.status==0)ok=ok && t.x!=~0u && t.y==(t.x&FX_GF110_ENGINE_MASK);
+            if(t.event==18 && t.status==0)ok=ok && t.x>=512 && t.x<=255u*512u && !(t.x%512u);
             if(t.event==14 || t.event==15) {
                 if(t.status==0)ok=ok && t.x>=1 && t.x<=2 && fx_pcie_width(t.y) && t.y<=16;
                 else ok=ok && !t.x && !t.y;

@@ -191,7 +191,7 @@ internal static class Setup {
         if (args.Length != 0) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        var form = new Form { Text = "Ferrox v0.5.6 | Diagnostic Setup", ClientSize = new Size(530,505),
+        var form = new Form { Text = "Ferrox v0.5.7 | Diagnostic Setup", ClientSize = new Size(530,505),
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
         var title = new Label { Text = "FERROX", Font = new Font("Segoe UI",23,FontStyle.Bold), AutoSize = true, Location = new Point(22,16) };
         var description = new Label { Location = new Point(25,70), Size = new Size(480,115), Font = new Font("Segoe UI",10),

@@ -12,11 +12,19 @@ static int failed_read(void *,unsigned,unsigned *out)
     *out=123u;return 0;
 }
 static int empty_read(void *,unsigned,unsigned *) {return 1;}
+static int unstable(void *c,unsigned,unsigned *v){*v=++*static_cast<unsigned*>(c);return 1;}
 int main()
 {
     std::map<unsigned,unsigned> m;FX_NATIVE_IO io{&m,read_reg};
     unsigned a=0,b=0;
+    unsigned count=0;FX_NATIVE_IO changing{&count,unstable};
+    CHECK(!fx_native_engines(&changing,&a,&b) && !a && !b);
     CHECK(!fx_native_allowed(0) && !fx_native_allowed(0xe050));
+    CHECK(!fx_native_engines(&io,&a,&b) && !a && !b);
+    m[FX_GF110_PMC_ENABLE]=0;CHECK(fx_native_engines(&io,&a,&b) && !a && !b);
+    m[FX_GF110_PMC_ENABLE]=0x400011c1u;
+    CHECK(fx_native_engines(&io,&a,&b) && a==0x400011c1u && b==0x400011c0u);
+    m[FX_GF110_PMC_ENABLE]=~0u;CHECK(!fx_native_engines(&io,&a,&b) && !a && !b);
     CHECK(fx_gpio_register(31)==0xe284 && !fx_gpio_register(32));
     m[0xe284]=4u<<28;CHECK(fx_native_gpio(&io,31)==1);
     m[0xe284]=0;CHECK(fx_native_gpio(&io,31)==0);

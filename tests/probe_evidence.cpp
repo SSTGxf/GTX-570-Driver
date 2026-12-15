@@ -49,6 +49,16 @@ int main()
     partialLink.accept(t(4,14,0,2,16));partialLink.accept(t(5,4,0xc00000a3));
     partialLink.accept(t(6,5,0xc00000a3,1,0x1fe));
     CHECK(partialLink.verdict==ProbeVerdict::invalid);
+    auto engines=identified();
+    engines.accept(t(4,16,0,0x15703842,0xa1));
+    engines.accept(t(5,17,0,0x400011c1,0x400011c0));
+    engines.accept(t(6,18,0,65536,0x12345678));
+    engines.accept(t(7,4,0xc00000a3));engines.accept(t(8,5,0xc00000a3,1,0x1fe));
+    CHECK(engines.verdict==ProbeVerdict::identity_only);
+    auto wrongEngine=identified();wrongEngine.accept(t(4,17,0,0x1000,0));
+    CHECK(wrongEngine.verdict==ProbeVerdict::invalid);
+    auto wrongRom=identified();wrongRom.accept(t(4,18,0,513,0));
+    CHECK(wrongRom.verdict==ProbeVerdict::invalid);
     auto duplicate=identified();duplicate.accept(t(4,10,0,1280,5));
     duplicate.accept(t(5,10,0,1280,5));
     CHECK(duplicate.verdict==ProbeVerdict::invalid);

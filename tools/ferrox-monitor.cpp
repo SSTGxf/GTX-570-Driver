@@ -55,7 +55,19 @@ int main(int argc,char **argv)
         if(t.event==13) std::cout<<" DCB-target="<<t.x<<" HPD-state="<<t.y;
         if((t.event==14 || t.event==15) && t.status==0)
             std::cout<<" PCIe-Gen"<<t.x<<" x"<<t.y;
-        if(t.event>=10 && t.event<=15 && t.status!=0) std::cout<<" [unavailable]";
+        if(t.event==16 && t.status==0)
+            std::cout<<" subsystem-vendor=0x"<<std::hex<<std::setw(4)<<(t.x&65535u)<<" subsystem-device=0x"<<std::setw(4)<<(t.x>>16)<<" revision=0x"<<t.y<<std::dec;
+        if(t.event==17 && t.status==0)
+            std::cout<<" PMC-enable=0x"<<std::hex<<t.x<<std::dec
+                <<" graphics="<<((t.y&0x1000u)?"enabled":"disabled")
+                <<" fifo="<<((t.y&0x100u)?"enabled":"disabled")
+                <<" copy0="<<((t.y&0x40u)?"enabled":"disabled")
+                <<" copy1="<<((t.y&0x80u)?"enabled":"disabled")
+                <<" display="<<((t.y&0x40000000u)?"enabled":"disabled")
+                <<" [enable bits only; readiness unverified]";
+        if(t.event==18 && t.status==0)
+            std::cout<<" ROM-bytes="<<t.x<<" CRC32=0x"<<std::hex<<std::setw(8)<<t.y<<std::dec;
+        if(t.event>=10 && t.event<=18 && t.status!=0) std::cout<<" [unavailable]";
         std::cout<<'\n'<<std::flush;
     }
     if(input->bad()) {std::cerr<<"Input read failure\n";return 2;}

@@ -26,6 +26,13 @@ static VOID DiscoverOutputs(ADAPTER *a, DXGKRNL_INTERFACE *dx, unsigned device)
         rom, 0, size, &bytes);
     if (!InterlockedCompareExchange(&a->resetRequested,0,0) &&
         status == STATUS_SUCCESS && bytes == size &&
+        fx_rom_identity(rom,bytes,device,NULL,NULL)) {
+        FerroxRecordTrace(a,FxTraceRom,STATUS_SUCCESS,bytes,fx_rom_crc32(rom,bytes));
+    } else {
+        FerroxRecordTrace(a,FxTraceRom,STATUS_DEVICE_NOT_READY,0,0);
+    }
+    if (!InterlockedCompareExchange(&a->resetRequested,0,0) &&
+        status == STATUS_SUCCESS && bytes == size &&
         fx_discover(&a->topology, rom, bytes, device)) {
         unsigned i;
         for (i = 0; i < a->topology.count; ++i) {

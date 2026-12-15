@@ -11,6 +11,7 @@ typedef struct {
     ULONGLONG barCpu;
     FX_PCIE_LINK link;
     unsigned linkValid;
+    unsigned subsystemVendor,subsystemDevice,revision,identifyStep;
 } FX_RESOURCES;
 
 static IO_COMPLETION_ROUTINE BusQueryComplete;
@@ -108,12 +109,14 @@ static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RE
     C_ASSERT(PAGE_SIZE == 4096 && FERROX_PMC_BOOT0 == 0);
     C_ASSERT(sizeof(pci) == 256 && PCI_CAPABILITY_ID_POWER_MANAGEMENT == 1);
     if (!reset || InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
+    out->identifyStep=1;
     status = dx->DxgkCbGetDeviceInformation(dx->DeviceHandle, &info);
     if (!NT_SUCCESS(status)) return status;
     if (info.PhysicalDeviceObject != pdo || !CollectRanges(info.TranslatedResourceList, out))
         return STATUS_DEVICE_CONFIGURATION_ERROR;
 
     if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
+    out->identifyStep=2;
     status = dx->DxgkCbReadDeviceSpace(dx->DeviceHandle, DXGK_WHICHSPACE_CONFIG,
         &pci, 0, sizeof(pci), &bytes);
     if (!NT_SUCCESS(status)) return status;
@@ -121,16 +124,22 @@ static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RE
     if (bytes != sizeof(pci)) return STATUS_DEVICE_DATA_ERROR;
     if (!ferrox_pci_match(pci.VendorID, pci.DeviceID, pci.BaseClass) ||
         pci.SubClass != 0 || (pci.HeaderType & 0x7f)) return STATUS_NOT_SUPPORTED;
+    out->identifyStep=3;
     if (!(pci.Command & PCI_ENABLE_MEMORY_SPACE) ||
         !(pci.Status & PCI_STATUS_CAPABILITIES_LIST) ||
         !ferrox_d0((const UCHAR *)&pci, bytes, pci.u.type0.CapabilitiesPtr))
         return STATUS_DEVICE_NOT_READY;
 
     out->device = pci.DeviceID;
+    out->subsystemVendor=pci.u.type0.SubVendorID;
+    out->subsystemDevice=pci.u.type0.SubSystemID;
+    out->revision=pci.RevisionID;
+    out->identifyStep=4;
     out->linkValid=(unsigned)fx_pcie_link((const unsigned char *)&pci,bytes,pci.u.type0.CapabilitiesPtr,&out->link);
     bar = pci.u.type0.BaseAddresses[0];
     if (!bar || (bar & (PAGE_SIZE - 1))) return STATUS_DEVICE_CONFIGURATION_ERROR;
     if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
+    out->identifyStep=5;
     status = TranslatePage(pdo, bar, &cpu);
     if (!NT_SUCCESS(status)) return status;
     barRange=ferrox_bar0(bar,(ULONGLONG)cpu.QuadPart,out->ranges,out->count);
@@ -138,18 +147,23 @@ static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RE
     out->barRaw=bar;out->barCpu=(ULONGLONG)cpu.QuadPart;out->barLength=barRange->length;
 
     if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
+    out->identifyStep=6;
     page = MmMapIoSpaceEx(cpu, PAGE_SIZE, PAGE_READONLY | PAGE_NOCACHE);
     if (!page) return STATUS_INSUFFICIENT_RESOURCES;
     if (InterlockedCompareExchange(reset,0,0)) {
         MmUnmapIoSpace((PVOID)page, PAGE_SIZE);
         return STATUS_DEVICE_NOT_READY;
     }
+    out->identifyStep=7;
     boot = READ_REGISTER_ULONG(page);
+    if (boot != READ_REGISTER_ULONG(page)) boot=0xffffffffu;
     out->boot0 = boot;
     MmUnmapIoSpace((PVOID)page, PAGE_SIZE);
     if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
     DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_INFO_LEVEL,
         "Ferrox PCI %04x:%04x BAR0 translated BOOT0=%08lx chipset=%03lx\n",
         pci.VendorID, pci.DeviceID, boot, (boot >> 20) & 0x1ff);
-    return ferrox_boot0_match(boot) ? STATUS_SUCCESS : STATUS_DEVICE_HARDWARE_ERROR;
+    if (!ferrox_boot0_match(boot)) return STATUS_DEVICE_HARDWARE_ERROR;
+    out->identifyStep=8;
+    return STATUS_SUCCESS;
 }

@@ -4,6 +4,9 @@
  * No arbitrary user-controlled register offsets. */
 typedef int (*FX_NATIVE_READ)(void *,unsigned,unsigned *);
 typedef struct {void *context; FX_NATIVE_READ read;} FX_NATIVE_IO;
+/* PMC master enable: observation only, not proof of firmware or engine readiness. */
+#define FX_GF110_PMC_ENABLE 0x000200u
+#define FX_GF110_ENGINE_MASK 0x400111c0u /* display, timer, graphics, FIFO, copy 0/1 */
 #define FX_GF110_FBP_COUNT 0x022438u
 #define FX_GF110_FBP_DISABLED 0x022554u
 #define FX_GF110_FBPA_BASE 0x11020cu
@@ -25,6 +28,7 @@ static __inline int fx_native_allowed(unsigned reg)
 {
     switch(reg) {
     case 0xe104u:case 0xe108u:case 0xe280u:case 0xe284u:
+    case FX_GF110_PMC_ENABLE:
     case FX_GF110_FBP_COUNT:case FX_GF110_FBP_DISABLED:
     case FX_GF110_FUSE_GATE:case FX_GF110_FUSE_ACCESS:case FX_GF110_TEMP_FUSE:
     case FX_GF110_TEMP_CTRL0:case FX_GF110_TEMP_CTRL1:case FX_GF110_TEMP_VALUE:
@@ -42,6 +46,17 @@ static __inline int fx_native_read(const FX_NATIVE_IO *io,unsigned reg,unsigned 
        !io->read(io->context,reg,&sample) || sample==~0u)return 0;
     *v=sample;
     return 1;
+}
+/* Require two complete matching snapshots, including unrecognized bits.
+ * Zero is a legitimate observation; all ones and unstable state are not. */
+static __inline int fx_native_engines(const FX_NATIVE_IO *io,unsigned *raw,unsigned *enabled)
+{
+    unsigned a,b;
+    if(!raw || !enabled)return 0;
+    *raw=0;*enabled=0;
+    if(!fx_native_read(io,FX_GF110_PMC_ENABLE,&a) ||
+       !fx_native_read(io,FX_GF110_PMC_ENABLE,&b) || a!=b)return 0;
+    *raw=a;*enabled=a&FX_GF110_ENGINE_MASK;return 1;
 }
 /* Return -1 for unavailable. Require GPIO configured as input; a pin
  * driven by the GPU is not a valid external HPD observation. */

@@ -130,10 +130,11 @@ static __inline void fx_hpd_route(FX_TARGET *t, const unsigned char *jack,
     }
 }
 
-static __inline int fx_decode_board(FX_TOPOLOGY *t, const unsigned char *rom,
-    unsigned bytes, unsigned device)
+/* Validate ROM identity independent of whether the DCB decoder understands
+ * its output tables. No ROM instructions are ever executed. */
+static __inline int fx_rom_identity(const unsigned char *rom,unsigned bytes,unsigned device,unsigned *pcirOffset,unsigned *pcirLimit)
 {
-    unsigned pcir, dcb, ccb, conn, de, ce, te, i, pcirEnd;
+    unsigned pcir,pcirEnd;
     if (!rom || bytes < 512 || rom[0] != 0x55 || rom[1] != 0xaa ||
         bytes != 512u * rom[2] || !fx_checksum(rom, bytes)) return 0;
     pcir = fx_le16(rom + 0x18);
@@ -144,6 +145,25 @@ static __inline int fx_decode_board(FX_TOPOLOGY *t, const unsigned char *rom,
         fx_le16(rom + pcir + 6) != device) return 0;
     pcirEnd = pcir + fx_le16(rom + pcir + 10);
     if (pcirEnd < pcir + 24 || pcirEnd > bytes) return 0;
+    if(pcirOffset)*pcirOffset=pcir;
+    if(pcirLimit)*pcirLimit=pcirEnd;
+    return 1;
+}
+/* CRC32 is a comparison fingerprint, not a signature or trust decision. */
+static __inline unsigned fx_rom_crc32(const unsigned char *rom,unsigned bytes)
+{
+    unsigned i,j,crc=~0u;
+    for(i=0;i<bytes;++i) {
+        crc^=rom[i];
+        for(j=0;j<8;++j)crc=(crc>>1)^((crc&1u)?0xedb88320u:0u);
+    }
+    return ~crc;
+}
+static __inline int fx_decode_board(FX_TOPOLOGY *t, const unsigned char *rom,
+    unsigned bytes, unsigned device)
+{
+    unsigned pcir, dcb, ccb, conn, de, ce, te, i, pcirEnd;
+    if(!fx_rom_identity(rom,bytes,device,&pcir,&pcirEnd))return 0;
     dcb = fx_le16(rom + 0x36);
     if (!fx_table(rom, bytes, dcb, 27, 8, &de) ||
         fx_le16(rom + dcb + 6) != 0xbdcb || fx_le16(rom + dcb + 8) != 0x4edc)
