@@ -4,6 +4,9 @@ Built for forgotten silicon.
 
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
 
+## Windows diagnostic installer
+The [WDK workflow](https://github.com/SSTGxf/GTX-570-Driver/actions/workflows/wdk.yml) builds a standalone `FerroxSetup.exe` artifact (`FerroxSetup-x64`) after driver packaging and an extraction self-test. It installs the diagnostic files locally and offers explicit lab-only driver-store staging. It does not bind the GTX 570, import trust, change boot security or reboot. Follow [BRINGUP](docs/BRINGUP.md) before any manual binding. The setup EXE itself is unsigned; the embedded SYS/catalog are CI test-signed, not production signed.
+
 ## v0.5.3 development (hardware-readiness work in progress)
 [Version 0.5.3](docs/V053.md) hardens diagnostic reset admission and adds a WDK link check for the native display and DDC candidates. The distributed diagnostic remains read-only and intentionally fails start. Physical initialization, operational callbacks, power/reset and qualification remain incomplete.
 

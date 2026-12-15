@@ -66,9 +66,27 @@ jobs:
           if ($modules -notcontains 'ntoskrnl.exe' -or ($modules | Where-Object { $_ -notin 'ntoskrnl.exe','hal.dll' })) { throw "Unexpected SYS imports" }
           $imports | Out-File out/imports.txt
           $env:GITHUB_SHA | Out-File out/commit.txt
-          Get-FileHash "$pkg\Ferrox.sys","$pkg\Ferrox.cat","$pkg\Ferrox.inf","out\Ferrox.cer","out\ferrox-monitor.exe" | ForEach-Object {
+          Copy-Item docs/BRINGUP.md out/BRINGUP.md
+          Get-FileHash "$pkg\Ferrox.sys","$pkg\Ferrox.cat","$pkg\Ferrox.inf","out\Ferrox.cer","out\ferrox-monitor.exe","out\BRINGUP.md","out\commit.txt" | ForEach-Object {
             "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
           } | Tee-Object -FilePath out/hashes.txt
+      - name: Build standalone diagnostic setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $names = @('package/Ferrox.inf','package/Ferrox.sys','package/Ferrox.cat','Ferrox.cer','ferrox-monitor.exe','BRINGUP.md','commit.txt','hashes.txt')
+          $resources = @($names | ForEach-Object { "/resource:out/$_,payload/$_" })
+          & $csc /nologo /target:winexe /platform:x64 /warnaserror+ /optimize+ /out:out/FerroxSetup.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll @resources installer/Setup.cs
+          if ($LASTEXITCODE) { throw 'Installer compile failed' }
+          $p = Start-Process -FilePath "$pwd\out\FerroxSetup.exe" -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode) { throw "Installer extraction self-test failed: $($p.ExitCode)" }
+          Get-FileHash out/FerroxSetup.exe | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FerroxSetup-x64
+          path: out/FerroxSetup.exe
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:

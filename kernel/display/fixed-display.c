@@ -162,7 +162,7 @@ static NTSTATUS AssignFixedSource(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v
     D3DKMDT_VIDPN_SOURCE_MODE *m=NULL;
     D3DKMDT_GRAPHICS_RENDERING_FORMAT *g;
     NTSTATUS st,release;
-    D3DKMDT_VIDPN_SOURCE_MODE_ID modeId;
+    UINT modeId;
     if(!h || !v || !fx_fixed_timing_valid(fixed) ||
        KeGetCurrentIrql()!=PASSIVE_LEVEL || !v->pfnCreateNewSourceModeSet ||
        !v->pfnAssignSourceModeSet || !v->pfnReleaseSourceModeSet)
@@ -214,7 +214,7 @@ static NTSTATUS AssignFixedTarget(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v
     D3DKMDT_VIDPN_TARGET_MODE *m=NULL;
     D3DKMDT_VIDEO_SIGNAL_INFO *s;
     NTSTATUS st,release;
-    D3DKMDT_VIDPN_TARGET_MODE_ID modeId;
+    UINT modeId;
     if(!h || !v || !fx_fixed_timing_valid(fixed) ||
        KeGetCurrentIrql()!=PASSIVE_LEVEL || !v->pfnCreateNewTargetModeSet ||
        !v->pfnAssignTargetModeSet || !v->pfnReleaseTargetModeSet)
