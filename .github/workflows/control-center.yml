@@ -1,0 +1,36 @@
+name: Ferrox Control Center preview
+on:
+  push:
+    paths:
+      - 'control-center/**'
+      - '.github/workflows/control-center.yml'
+  pull_request:
+    paths:
+      - 'control-center/**'
+      - '.github/workflows/control-center.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Windows UI prototype
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path out-control-center -Force | Out-Null
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /target:winexe /platform:x64 /warnaserror+ /optimize+ /out:out-control-center/FerroxControlCenter.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll control-center/Program.cs
+          if ($LASTEXITCODE) { throw 'Control Center compilation failed' }
+          foreach ($test in '--self-test','--ui-test') {
+            $p = Start-Process -FilePath "$pwd\out-control-center\FerroxControlCenter.exe" -ArgumentList $test -Wait -PassThru
+            if ($p.ExitCode) { throw "Control Center test failed: $test ($($p.ExitCode))" }
+          }
+          Copy-Item control-center/README.md out-control-center/README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FerroxControlCenter-x64
+          path: out-control-center/
+          if-no-files-found: error
