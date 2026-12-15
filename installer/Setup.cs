@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Windows.Forms;
 using System.Drawing;
 using System.Collections.Generic;
@@ -10,7 +11,7 @@ using System.Collections.Generic;
 internal static class Setup {
     private static readonly string[] Names = {
         "package/Ferrox.inf", "package/Ferrox.sys", "package/Ferrox.cat",
-        "Ferrox.cer", "ferrox-monitor.exe", "FerroxLabBind.exe", "BRINGUP.md", "commit.txt", "hashes.txt"
+        "Ferrox.cer", "ferrox-monitor.exe", "FerroxLabBind.exe", "BRINGUP.md", "SIGNING.md", "commit.txt", "hashes.txt"
     };
     private static Assembly Self { get { return Assembly.GetExecutingAssembly(); } }
     private static Stream Open(string name) {
@@ -62,18 +63,75 @@ internal static class Setup {
             throw;
         }
     }
+    private static bool ExactCertInStore(StoreName name, X509Certificate2 cert) {
+        using (var store = new X509Store(name, StoreLocation.LocalMachine)) {
+            store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+            foreach (X509Certificate2 candidate in store.Certificates) {
+                using (candidate) {
+                    if (String.Equals(candidate.Thumbprint,cert.Thumbprint,StringComparison.OrdinalIgnoreCase) &&
+                        Convert.ToBase64String(candidate.RawData)==Convert.ToBase64String(cert.RawData)) return true;
+                }
+            }
+            return false;
+        }
+    }
+    private static X509Certificate2 ReadSigningCertificate(string root) {
+        string path=Path.Combine(root,"Ferrox.cer");
+        using(Stream a=Open("Ferrox.cer"))
+        using(Stream b=File.OpenRead(path))
+            if(Digest(a)!=Digest(b))throw new InvalidDataException("Signing certificate changed.");
+        var cert=new X509Certificate2(path);
+        try {
+            if(cert.HasPrivateKey || cert.Subject!=cert.Issuer)
+                throw new InvalidDataException("Expected a public self-signed lab certificate.");
+            bool codeSigning=false;
+            foreach(X509Extension ext in cert.Extensions) {
+                var eku=ext as X509EnhancedKeyUsageExtension;
+                if(eku!=null)foreach(Oid oid in eku.EnhancedKeyUsages)
+                    if(oid.Value=="1.3.6.1.5.5.7.3.3")codeSigning=true;
+            }
+            if(!codeSigning)throw new InvalidDataException("Certificate lacks Code Signing EKU.");
+            return cert;
+        } catch {cert.Dispose();throw;}
+    }
+    private static bool SigningPreflight(string root, out string detail) {
+        using(var cert=ReadSigningCertificate(root)) {
+            if(DateTime.Now<cert.NotBefore || DateTime.Now>cert.NotAfter) {
+                detail="Signing certificate is not currently valid.";return false;
+            }
+            bool rootTrusted=ExactCertInStore(StoreName.Root,cert);
+            bool publisherTrusted=ExactCertInStore(StoreName.TrustedPublisher,cert);
+            if(!rootTrusted || !publisherTrusted) {
+                detail="0x800B0109 / certificate trust not established.\r\n"+
+                    "Local Computer Root: "+(rootTrusted?"present":"missing")+
+                    "; Trusted Publishers: "+(publisherTrusted?"present":"missing")+
+                    "\r\nCertificate thumbprint: "+cert.Thumbprint+
+                    "\r\nUse BRINGUP.md and SIGNING.md on a separately prepared test Windows installation. No trust settings were changed.";
+                return false;
+            }
+            using(var chain=new X509Chain(true)) {
+                chain.ChainPolicy.RevocationMode=X509RevocationMode.NoCheck; // self-signed isolated-lab cert only
+                chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.3"));
+                if(!chain.Build(cert)) {
+                    detail="Certificate chain rejected by local machine policy. No trust settings changed.";return false;
+                }
+            }
+            detail="Lab certificate is present and its chain validates. Windows still decides driver signing and kernel load eligibility.";
+            return true;
+        }
+    }
     [STAThread]
     private static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--self-test") {
             string test = null;
-            try { test = Extract(); return 0; }
+            try { test = Extract(); using(var cert=ReadSigningCertificate(test)) { if(cert.RawData.Length==0)return 1; } return 0; }
             catch { return 1; }
             finally { if(test != null) Directory.Delete(test,true); }
         }
         if (args.Length != 0) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        var form = new Form { Text = "Ferrox v0.5.3 | Diagnostic Setup", ClientSize = new Size(530,365),
+        var form = new Form { Text = "Ferrox v0.5.3 | Diagnostic Setup", ClientSize = new Size(530,410),
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
         var title = new Label { Text = "FERROX", Font = new Font("Segoe UI",23,FontStyle.Bold), AutoSize = true, Location = new Point(22,16) };
         var description = new Label { Location = new Point(25,70), Size = new Size(480,115), Font = new Font("Segoe UI",10),
@@ -82,18 +140,33 @@ internal static class Setup {
         var stage = new Button { Text = "Stage driver (lab only)", Location = new Point(180,195), Size = new Size(170,37), Enabled = false };
         var open = new Button { Text = "Open folder", Location = new Point(360,195), Size = new Size(140,37), Enabled = false };
         var bind = new Button { Text = "Attempt diagnostic driver install (lab only)", Location = new Point(25,242), Size = new Size(475,37), Enabled = false };
-        var status = new Label { Location = new Point(25,290), Size = new Size(480,48), Text = "Ready. No driver changes have been made." };
+        var trust = new Button { Text = "Check certificate trust", Location = new Point(25,286), Size = new Size(475,35), Enabled = false };
+        var status = new Label { Location = new Point(25,328), Size = new Size(480,68), Text = "Ready. No driver changes have been made." };
         string folder = null;
         install.Click += delegate {
             try {
-                folder = Extract(); install.Enabled = false; stage.Enabled = true; open.Enabled = true; bind.Enabled = true;
+                folder = Extract(); install.Enabled = false; stage.Enabled = true; open.Enabled = true; trust.Enabled = true; bind.Enabled = false;
                 status.Text = "Package installed locally. No driver has been bound.";
             } catch(Exception e) { MessageBox.Show(form,e.Message,"Setup failed",MessageBoxButtons.OK,MessageBoxIcon.Error); }
         };
         open.Click += delegate { try { Process.Start("explorer.exe", "\"" + folder + "\""); } catch(Exception e) { MessageBox.Show(form,e.Message); } };
+        trust.Click += delegate {
+            try {
+                string detail;
+                bool ready=SigningPreflight(folder,out detail);
+                status.Text=ready?"Certificate preflight passed. Stage the package next.":"Certificate preflight blocked. See signing instructions.";
+                MessageBox.Show(form,detail,"Driver signing preflight",MessageBoxButtons.OK,ready?MessageBoxIcon.Information:MessageBoxIcon.Warning);
+            } catch(Exception e) {MessageBox.Show(form,e.Message,"Signing check failed",MessageBoxButtons.OK,MessageBoxIcon.Error);}
+        };
         stage.Click += delegate {
+            bind.Enabled=false;
             if(MessageBox.Show(form,"Only proceed in a separately approved isolated Windows lab with a debugger, backup, recovery media and existing test trust. The package is diagnostic and will fail to start if bound. Staging adds it to the driver store but does not bind it. Continue?", "Confirm lab staging",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
             try {
+                string detail;
+                if(!SigningPreflight(folder,out detail)) {
+                    status.Text="Staging blocked: certificate trust check failed.";
+                    MessageBox.Show(form,detail,"Driver signing preflight",MessageBoxButtons.OK,MessageBoxIcon.Warning);return;
+                }
                 // Do not change certificate or boot policy; Windows enforces driver trust.
                 string inf = Path.Combine(folder,"package","Ferrox.inf");
                 foreach(string n in new[]{"Ferrox.inf","Ferrox.sys","Ferrox.cat"}) {
@@ -106,6 +179,7 @@ internal static class Setup {
                 using(Process p=Process.Start(psi)) {
                     if(p==null) throw new InvalidOperationException("Could not start PnPUtil.");
                     p.WaitForExit();
+                    bind.Enabled = p.ExitCode==0;
                     status.Text = p.ExitCode==0 ? "Staged only. Follow BRINGUP.md for approved manual binding and rollback."
                         : "Staging failed (exit " + p.ExitCode + "). No security settings changed.";
                 }
@@ -114,6 +188,8 @@ internal static class Setup {
         bind.Click += delegate {
             if(MessageBox.Show(form,"This attempts to bind the intentionally failing diagnostic driver to a single secondary GTX 570. Only use an independently reviewed isolated Windows lab with debugger, recovery media, image backup and existing test trust. Continue to the hardware check and second confirmation?", "Diagnostic binding",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
             try {
+                string detail;
+                if(!SigningPreflight(folder,out detail)) {bind.Enabled=false;MessageBox.Show(form,detail,"Driver signing preflight",MessageBoxButtons.OK,MessageBoxIcon.Warning);return;}
                 foreach(string n in new[]{"package/Ferrox.inf","package/Ferrox.sys","package/Ferrox.cat","FerroxLabBind.exe"}) {
                     using(Stream a=Open(n))
                     using(Stream b=File.OpenRead(Path.Combine(folder,n.Replace('/',Path.DirectorySeparatorChar))))
@@ -128,7 +204,7 @@ internal static class Setup {
                 }
             } catch(Exception e) {MessageBox.Show(form,e.Message,"Binding failed",MessageBoxButtons.OK,MessageBoxIcon.Error);}
         };
-        form.Controls.AddRange(new Control[]{title,description,install,stage,open,bind,status});
+        form.Controls.AddRange(new Control[]{title,description,install,stage,open,bind,trust,status});
         Application.Run(form);
         return 0;
     }

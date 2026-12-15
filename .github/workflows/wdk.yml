@@ -19,6 +19,9 @@ jobs:
           ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - name: Provision kits and build x64 package
         shell: pwsh
+        env:
+          FERROX_TEST_PFX_B64: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.FERROX_TEST_PFX_B64 || '' }}
+          FERROX_TEST_PFX_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.FERROX_TEST_PFX_PASSWORD || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
           Get-Command cl, link, msbuild, curl.exe
@@ -42,8 +45,27 @@ jobs:
           $pkg = "$pwd\out\package"
           & $verify /v "$pkg\Ferrox.inf"
           if ($LASTEXITCODE) { throw 'INF validation failed' }
-          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Ferrox CI Test Only' -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable
+          $cert = $null
+          $pfx = Join-Path $env:RUNNER_TEMP ("ferrox-" + [guid]::NewGuid() + ".pfx")
           try {
+            if ($env:FERROX_TEST_PFX_B64 -or $env:FERROX_TEST_PFX_PASSWORD) {
+              if (!$env:FERROX_TEST_PFX_B64 -or !$env:FERROX_TEST_PFX_PASSWORD) { throw 'Both lab signing secrets are required' }
+              [IO.File]::WriteAllBytes($pfx,[Convert]::FromBase64String($env:FERROX_TEST_PFX_B64))
+              $password = ConvertTo-SecureString $env:FERROX_TEST_PFX_PASSWORD -AsPlainText -Force
+              $imported = @(Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password)
+              if ($imported.Count -ne 1) { throw 'Expected exactly one self-signed test certificate' }
+              $cert = $imported[0]
+              if (!$cert.HasPrivateKey -or $cert.Subject -ne $cert.Issuer -or
+                  $cert.NotBefore -gt (Get-Date) -or $cert.NotAfter -lt (Get-Date) -or
+                  !($cert.EnhancedKeyUsageList | Where-Object { $_.ObjectId -eq '1.3.6.1.5.5.7.3.3' })) { throw 'Invalid lab signing identity' }
+              Write-Host 'Using configured persistent laboratory signing identity.'
+            } else {
+              $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Ferrox CI Test Only' -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable
+              Write-Host 'Using ephemeral CI-only signing identity.'
+            }
+            Remove-Item Env:FERROX_TEST_PFX_B64,Env:FERROX_TEST_PFX_PASSWORD -ErrorAction SilentlyContinue
+            if (Test-Path $pfx) { Remove-Item $pfx -Force }
+            Write-Host "Public signing certificate thumbprint: $($cert.Thumbprint)"
             foreach ($ext in 'sys','cat') {
               if ($ext -eq 'cat') {
                 & $cat "/driver:$pkg" /os:10_X64
@@ -54,7 +76,12 @@ jobs:
               if ((Get-AuthenticodeSignature "$pkg\Ferrox.$ext").SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw 'Signer mismatch' }
             }
             Export-Certificate -Cert $cert -FilePath out/Ferrox.cer
-          } finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey }
+          } finally {
+            Remove-Item Env:FERROX_TEST_PFX_B64,Env:FERROX_TEST_PFX_PASSWORD -ErrorAction SilentlyContinue
+            if (Test-Path $pfx) { Remove-Item $pfx -Force }
+            if ($cert) { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey }
+          }
+          Get-FileHash out/Ferrox.cer -Algorithm SHA256 | Format-List
           # The candidate must link, but is deliberately never distributed or signed.
           Get-Item out/Ferrox-linkcheck.sys
           Remove-Item out/Ferrox-linkcheck.sys,out/driver.obj,out/native-ddc.obj,out/fixed-display.obj
@@ -72,7 +99,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Lab helper policy test failed' }
           Remove-Item out/LabBind.obj
           Copy-Item docs/BRINGUP.md out/BRINGUP.md
-          Get-FileHash "$pkg\Ferrox.sys","$pkg\Ferrox.cat","$pkg\Ferrox.inf","out\Ferrox.cer","out\ferrox-monitor.exe","out\FerroxLabBind.exe","out\BRINGUP.md","out\commit.txt" | ForEach-Object {
+          Copy-Item docs/SIGNING.md out/SIGNING.md
+          Get-FileHash "$pkg\Ferrox.sys","$pkg\Ferrox.cat","$pkg\Ferrox.inf","out\Ferrox.cer","out\ferrox-monitor.exe","out\FerroxLabBind.exe","out\BRINGUP.md","out\SIGNING.md","out\commit.txt" | ForEach-Object {
             "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
           } | Tee-Object -FilePath out/hashes.txt
       - name: Build standalone diagnostic setup
@@ -80,7 +108,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          $names = @('package/Ferrox.inf','package/Ferrox.sys','package/Ferrox.cat','Ferrox.cer','ferrox-monitor.exe','FerroxLabBind.exe','BRINGUP.md','commit.txt','hashes.txt')
+          $names = @('package/Ferrox.inf','package/Ferrox.sys','package/Ferrox.cat','Ferrox.cer','ferrox-monitor.exe','FerroxLabBind.exe','BRINGUP.md','SIGNING.md','commit.txt','hashes.txt')
           $resources = @($names | ForEach-Object { "/resource:out/$_,payload/$_" })
           & $csc /nologo /target:winexe /platform:x64 /warnaserror+ /optimize+ /out:out/FerroxSetup.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll @resources "$pwd\installer\Setup.cs"
           if ($LASTEXITCODE) { throw 'Installer compile failed' }
