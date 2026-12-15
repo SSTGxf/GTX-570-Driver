@@ -22,7 +22,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path out-control-center -Force | Out-Null
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $csc /nologo /target:winexe /platform:x64 /warnaserror+ /optimize+ /out:out-control-center/FerroxControlCenter.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll control-center/Program.cs
+          & $csc /nologo /target:winexe /platform:x64 /warnaserror+ /optimize+ "/out:$pwd\out-control-center\FerroxControlCenter.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "$pwd\control-center\Program.cs"
           if ($LASTEXITCODE) { throw 'Control Center compilation failed' }
           foreach ($test in '--self-test','--ui-test') {
             $p = Start-Process -FilePath "$pwd\out-control-center\FerroxControlCenter.exe" -ArgumentList $test -Wait -PassThru

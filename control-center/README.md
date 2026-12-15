@@ -6,7 +6,7 @@ Pages: Overview, Drivers, Performance, Hardware, Diagnostics, Settings. Update a
 
 Build on Windows using the .NET Framework C# compiler:
 ```powershell
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /warnaserror+ /out:FerroxControlCenter.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll control-center/Program.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /warnaserror+ /out:FerroxControlCenter.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "$pwd\control-center\Program.cs"
 ```
 
 CI builds the EXE, tests update/cancel/rollback/channel behavior, and constructs all six pages. Visual review on physical Windows and live updater/telemetry integration remain open. Real updates require persistent lab or production signing, an authenticated release manifest, package verification, explicit user consent, recovery and verified startup. The prototype does not change Ferrox driver version.
