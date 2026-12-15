@@ -2,6 +2,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <setupapi.h>
+#include <cfgmgr32.h>
+#include "../include/gtx570/install_policy.h"
 #include <newdev.h>
 #include <initguid.h>
 #include <devguid.h>
@@ -81,16 +83,26 @@ static bool selectTarget(HDEVINFO set,SP_DEVINFO_DATA& selected,std::wstring& id
     }
     return count==1;
 }
-static std::wstring currentInf(HDEVINFO set,SP_DEVINFO_DATA& d) {
+static std::wstring driverValue(HDEVINFO set,SP_DEVINFO_DATA& d,const wchar_t* name) {
     HKEY key=SetupDiOpenDevRegKey(set,&d,DICS_FLAG_GLOBAL,0,DIREG_DRV,KEY_QUERY_VALUE);
     if(key==INVALID_HANDLE_VALUE)return L"";
     wchar_t value[260]={};
     DWORD type=0,size=sizeof(value);
-    LSTATUS rc=RegQueryValueExW(key,L"InfPath",nullptr,&type,reinterpret_cast<LPBYTE>(value),&size);
+    LSTATUS rc=RegQueryValueExW(key,name,nullptr,&type,reinterpret_cast<LPBYTE>(value),&size);
     RegCloseKey(key);
     if(rc!=ERROR_SUCCESS || type!=REG_SZ || size<sizeof(wchar_t) ||
        size>sizeof(value) || size%sizeof(wchar_t) || value[size/sizeof(wchar_t)-1])return L"";
     return value;
+}
+static std::wstring currentInf(HDEVINFO set,SP_DEVINFO_DATA& d) { return driverValue(set,d,L"InfPath"); }
+static bool providerIs(HDEVINFO set,SP_DEVINFO_DATA& d,const wchar_t* name) {
+    return _wcsicmp(driverValue(set,d,L"ProviderName").c_str(),name)==0;
+}
+static bool healthy(SP_DEVINFO_DATA& d) {
+    ULONG status=0,problem=0;
+    CONFIGRET cr=CM_Get_DevNode_Status(&status,&problem,d.DevInst,0);
+    std::wcout<<L"Device status="<<status<<L" problem="<<problem<<L" config-result="<<cr<<L"\\n";
+    return cr==CR_SUCCESS && (status&DN_STARTED)!=0 && (status&DN_HAS_PROBLEM)==0 && problem==0;
 }
 static bool backupDriver(const std::wstring& original,const fs::path& folder) {
     if(!oemInf(original))return false;
@@ -112,7 +124,8 @@ static bool backupDriver(const std::wstring& original,const fs::path& folder) {
         if(entry.is_regular_file() && _wcsicmp(entry.path().extension().c_str(),L".inf")==0)return true;
     return false;
 }
-static bool bind(HDEVINFO set,SP_DEVINFO_DATA& d,const fs::path& inf) {
+static bool bind(HDEVINFO set,SP_DEVINFO_DATA& d,const fs::path& inf,bool restore,bool& pending) {
+    pending=false;
     SP_DEVINSTALL_PARAMS_W params={};params.cbSize=sizeof(params);
     if(!SetupDiGetDeviceInstallParamsW(set,&d,&params))return fail(L"Read install parameters");
     params.Flags|=DI_ENUMSINGLEINF;
@@ -123,19 +136,42 @@ static bool bind(HDEVINFO set,SP_DEVINFO_DATA& d,const fs::path& inf) {
     SP_DRVINFO_DATA_W info={};info.cbSize=sizeof(info);
     bool ok=false;
     if(SetupDiEnumDriverInfoW(set,&d,SPDIT_COMPATDRIVER,0,&info) &&
-       _wcsicmp(info.ProviderName,L"Ferrox Project")==0 &&
-       info.DriverVersion==0x0000000500030000ULL) {
+       _wcsicmp(info.ProviderName,restore?L"NVIDIA":L"Ferrox Project")==0 &&
+       (restore || info.DriverVersion==0x0000000500040000ULL)) {
         SP_DRVINFO_DATA_W second={};second.cbSize=sizeof(second);
         if(!SetupDiEnumDriverInfoW(set,&d,SPDIT_COMPATDRIVER,1,&second) &&
            GetLastError()==ERROR_NO_MORE_ITEMS && primaryIsAmd()) {
             BOOL reboot=FALSE;
             ok=DiInstallDevice(nullptr,set,&d,&info,0,&reboot)!=FALSE;
+            pending=reboot!=FALSE;
             if(!ok)fail(L"DiInstallDevice returned failure");
             if(reboot)std::wcout<<L"Windows requests a reboot. No automatic reboot will occur.\n";
         } else std::wcerr<<L"Ambiguous driver or primary display changed.\n";
-    } else std::wcerr<<L"No exact matching Ferrox 0.5.3 driver.\n";
+    } else std::wcerr<<L"No unique matching driver from the required provider/version.\n";
     SetupDiDestroyDriverInfoList(set,&d,SPDIT_COMPATDRIVER);
     return ok;
+}
+static bool restoreOriginal(const std::wstring& id,const std::wstring& old,bool pending) {
+    if(!oemInf(old) || !primaryIsAmd())return false;
+    DeviceSet set{SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY,nullptr,nullptr,DIGCF_PRESENT)};
+    SP_DEVINFO_DATA d={};std::wstring found;
+    const bool exact=set.h!=INVALID_HANDLE_VALUE && selectTarget(set.h,d,found) && found==id;
+    const bool original=exact && _wcsicmp(currentInf(set.h,d).c_str(),old.c_str())==0 && providerIs(set.h,d,L"NVIDIA");
+    const bool ferrox=exact && providerIs(set.h,d,L"Ferrox Project");
+    const auto action=fx_install_recovery(exact,original,ferrox,original && healthy(d),pending);
+    if(action==FxInstallNoChange)return true;
+    if(action!=FxInstallRestore)return false;
+    wchar_t windows[MAX_PATH]={};
+    UINT n=GetWindowsDirectoryW(windows,MAX_PATH);
+    if(!n || n>=MAX_PATH)return false;
+    const fs::path originalPath=fs::path(windows)/L"INF"/old;
+    bool reboot=false;
+    if(!fs::is_regular_file(originalPath) || !bind(set.h,d,originalPath,true,reboot) || reboot)return false;
+    DeviceSet verify{SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY,nullptr,nullptr,DIGCF_PRESENT)};
+    SP_DEVINFO_DATA check={};std::wstring actual;
+    return primaryIsAmd() && verify.h!=INVALID_HANDLE_VALUE && selectTarget(verify.h,check,actual) &&
+        actual==id && _wcsicmp(currentInf(verify.h,check).c_str(),old.c_str())==0 &&
+        providerIs(verify.h,check,L"NVIDIA") && healthy(check);
 }
 static int run(const fs::path& inf) {
     if(!primaryIsAmd()) { std::wcerr<<L"Requires a local AMD primary display. No changes.\n";return 3; }
@@ -148,7 +184,7 @@ static int run(const fs::path& inf) {
         std::wcerr<<L"Requires exactly one present matching GTX 570. No changes.\n";return 3;
     }
     const auto old=currentInf(set.h,target);
-    if(!oemInf(old)) {std::wcerr<<L"No exportable original OEM driver. No changes.\n";return 3;}
+    if(!oemInf(old) || !providerIs(set.h,target,L"NVIDIA") || !healthy(target)) {std::wcerr<<L"No exportable original OEM driver. No changes.\n";return 3;}
     const fs::path root=inf.parent_path().parent_path(), backup=root/L"original-driver-backup";
     std::wcout<<L"Target: "<<id<<L"\nOriginal: "<<old
         <<L"\nBackup: "<<backup.c_str()
@@ -168,14 +204,20 @@ static int run(const fs::path& inf) {
     SP_DEVINFO_DATA now={};std::wstring nowId;
     if(fresh.h==INVALID_HANDLE_VALUE || !primaryIsAmd() ||
        !selectTarget(fresh.h,now,nowId) || nowId!=id || currentInf(fresh.h,now)!=old)return 5;
-    bool ok=bind(fresh.h,now,inf);
+    bool pending=false;
+    const bool ok=bind(fresh.h,now,inf,false,pending);
+    // StartDevice intentionally refuses. Restore the previously selected
+    // NVIDIA package even if Windows accepted the diagnostic binding.
+    const bool restored=restoreOriginal(id,old,pending);
     {
         std::wofstream record(root/L"binding-record.txt",std::ios::app);
-        record<<L"DiInstallDevice result: "<<(ok?L"accepted":L"failed")<<L"\n";
+        record<<L"DiInstallDevice result: "<<(ok?L"accepted":L"failed")<<L"\n"
+              <<L"Original driver restored and started: "<<(restored?L"verified":L"UNVERIFIED")<<L"\n";
     }
     std::wcout<<L"Binding attempt "<<(ok?L"accepted":L"failed")
-        <<L". Neither result proves GPU initialization. Collect debugger output; follow BRINGUP.md to restore.\n";
-    return ok?0:6;
+        <<L". Diagnostic only. Collect debugger output.\n"
+        <<(restored?L"Original NVIDIA driver verified.\n":L"RESTORATION UNVERIFIED. Follow BRINGUP.md; do not retry automatically.\n");
+    return restored?(ok?0:6):8;
 }
 int wmain(int argc,wchar_t** argv) {
     if(argc==2 && std::wstring(argv[1])==L"--self-test")

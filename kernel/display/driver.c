@@ -4,6 +4,7 @@
 #include "hal.h"
 #include "native.h"
 #include "post.h"
+#include "../../include/gtx570/init_gf110.h"
 #include "../../include/gtx570/ddc.h"
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WIN8);
 #include "../../include/gtx570/lifecycle.h"
@@ -121,6 +122,7 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
     ADAPTER *a = context;
     FX_RESOURCES resources;
     FX_HW_PROBE probe;
+    FX_INIT init = {0};
     FX_NATIVE_IO nativeIo;
     unsigned verified = 0, x = 0, y = 0;
     int sampled;
@@ -141,13 +143,14 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         FerroxRecordTrace(a,FxTraceStart,STATUS_SUCCESS,0,0);
         status = IdentifyAdapter(dx, a->pdo, &resources, &a->resetRequested);
         FerroxRecordTrace(a,FxTraceIdentify,status,resources.device,resources.boot0);
-        if (NT_SUCCESS(status)) {
+        if (fx_init_identity(&init, NT_SUCCESS(status))) {
             verified |= FxGateIdentity;
             probe.pdo=a->pdo;probe.dx=dx;probe.resources=&resources;probe.reset=&a->resetRequested;
             nativeIo.context=&probe;nativeIo.read=ReadNativeRegister;
             sampled=fx_native_vram(&nativeIo,&x,&y);
             FerroxRecordTrace(a,FxTraceVram,sampled?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
                 sampled?x:0,sampled?y:0);
+            (void)fx_init_memory(&init,sampled,x,y);
             x=y=0;sampled=fx_native_temperature(&nativeIo,&x);
             FerroxRecordTrace(a,FxTraceTemperature,sampled?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
                 sampled?x:0,0);
@@ -157,6 +160,7 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
             /* Read-only, stack-scoped GPIO backend. No DDC writes. */
             a->ddc.context=&nativeIo;a->ddc.sample=SampleNativeHpd;
             DiscoverOutputs(a, dx, resources.device);
+            (void)fx_init_board(&init,a->topology.count);
             RtlZeroMemory(&a->ddc,sizeof(a->ddc));
             /* A reset observed before ownership acquisition cancels it. */
             if (InterlockedCompareExchange(&a->resetRequested, 0, 0))
@@ -164,6 +168,7 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
             else
                 status = AcquirePost(&a->display, dx, &resources, &a->resetRequested);
             FerroxRecordTrace(a,FxTracePost,status,a->display.info.Width,a->display.info.Height);
+            (void)fx_init_post(&init,NT_SUCCESS(status));
             if (NT_SUCCESS(status)) {
                 verified |= FxGatePost;
                 a->topology.sourceWidth = a->display.info.Width;
@@ -171,6 +176,10 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
                 a->topology.firmwareTarget = a->display.info.TargetId;
             }
         }
+        (void)fx_init_finish(&init,InterlockedCompareExchange(&a->resetRequested,0,0));
+        DbgPrintEx(DPFLTR_IHVVIDEO_ID,DPFLTR_INFO_LEVEL,
+            "FerroxInit v=1 id=%u stage=%u evidence=%x cold-init=blocked engines=unqualified\\n",
+            a->traceId,(UINT)init.stage,init.evidence);
         InvalidateDisplay(a);
         // No display start until the remaining VidPN and present contracts exist.
         if (InterlockedCompareExchange(&a->resetRequested,0,0))

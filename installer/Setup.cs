@@ -131,11 +131,11 @@ internal static class Setup {
         if (args.Length != 0) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        var form = new Form { Text = "Ferrox v0.5.3 | Diagnostic Setup", ClientSize = new Size(530,410),
+        var form = new Form { Text = "Ferrox v0.5.4 | Diagnostic Setup", ClientSize = new Size(530,410),
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
         var title = new Label { Text = "FERROX", Font = new Font("Segoe UI",23,FontStyle.Bold), AutoSize = true, Location = new Point(22,16) };
         var description = new Label { Location = new Point(25,70), Size = new Size(480,115), Font = new Font("Segoe UI",10),
-            Text = "Install the diagnostic package and monitor utility into your local application folder.\r\n\r\nThis is NOT a working display driver. Driver start intentionally fails. Lab-only binding requires explicit confirmation and a driver backup. Setup never imports certificates, changes boot security or restarts Windows." };
+            Text = "Install the diagnostic package and monitor utility into your local application folder.\r\n\r\nThis is NOT a working display driver. Driver start intentionally fails. Lab-only binding requires explicit confirmation and a driver backup, then attempts verified restoration. Setup never imports certificates, changes boot security or restarts Windows." };
         var install = new Button { Text = "Install package", Location = new Point(25,195), Size = new Size(145,37) };
         var stage = new Button { Text = "Stage driver (lab only)", Location = new Point(180,195), Size = new Size(170,37), Enabled = false };
         var open = new Button { Text = "Open folder", Location = new Point(360,195), Size = new Size(140,37), Enabled = false };
@@ -200,7 +200,10 @@ internal static class Setup {
                 using(Process p=Process.Start(psi)) {
                     if(p==null)throw new InvalidOperationException("Could not launch lab helper.");
                     p.WaitForExit();
-                    status.Text="Lab helper exit "+p.ExitCode+". See console/backup record; a functioning driver is not established.";
+                    status.Text=p.ExitCode==0 ? "Diagnostic attempt accepted; original NVIDIA driver verified. See binding record." :
+                        p.ExitCode==8 ? "RESTORATION UNVERIFIED. Follow BRINGUP.md. Do not retry." :
+                        "Diagnostic helper exit "+p.ExitCode+". Inspect console and binding record.";
+                    bind.Enabled=false;
                 }
             } catch(Exception e) {MessageBox.Show(form,e.Message,"Binding failed",MessageBoxButtons.OK,MessageBoxIcon.Error);}
         };

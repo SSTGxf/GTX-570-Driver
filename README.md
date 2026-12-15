@@ -7,6 +7,9 @@ Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25
 ## Windows diagnostic installer
 The [WDK workflow](https://github.com/SSTGxf/GTX-570-Driver/actions/workflows/wdk.yml) builds a standalone `FerroxSetup.exe` artifact (`FerroxSetup-x64`) after driver packaging and an extraction self-test. It installs the diagnostic files locally and offers explicit lab-only driver-store staging. A separate explicit lab-only installation action attempts binding to one present matching GTX 570, requires an AMD primary display, exports the original OEM driver, and uses Windows device-specific installation. It checks machine certificate trust before staging and enables binding only after staging succeeds. It never imports trust, changes boot security or reboots. See [signing and 0x800B0109](docs/SIGNING.md). Follow [BRINGUP](docs/BRINGUP.md) before any binding. The setup EXE itself is unsigned; the embedded SYS/catalog are CI test-signed, not production signed.
 
+## v0.5.4 development — GF110 evidence and installer recovery
+[Version 0.5.4](docs/V054.md) integrates a tested read-only GF110 evidence state machine and a device-specific diagnostic restoration attempt. No cold engine initialization or successful StartDevice is enabled. A working graphics driver and normal production installer remain future milestones.
+
 ## v0.5.3 development (hardware-readiness work in progress)
 [Version 0.5.3](docs/V053.md) hardens diagnostic reset admission and adds a WDK link check for the native display and DDC candidates. The distributed diagnostic remains read-only and intentionally fails start. Physical initialization, operational callbacks, power/reset and qualification remain incomplete.
 

@@ -1,5 +1,13 @@
 name: Ferrox WDDM diagnostic
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      persistent_lab_signing:
+        description: 'Require configured persistent lab certificate (isolated test builds only)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -20,6 +28,7 @@ jobs:
       - name: Provision kits and build x64 package
         shell: pwsh
         env:
+          FERROX_REQUIRE_PERSISTENT: ${{ github.event_name == 'workflow_dispatch' && inputs.persistent_lab_signing }}
           FERROX_TEST_PFX_B64: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.FERROX_TEST_PFX_B64 || '' }}
           FERROX_TEST_PFX_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.FERROX_TEST_PFX_PASSWORD || '' }}
         run: |
@@ -48,6 +57,7 @@ jobs:
           $cert = $null
           $pfx = Join-Path $env:RUNNER_TEMP ("ferrox-" + [guid]::NewGuid() + ".pfx")
           try {
+            if ($env:FERROX_REQUIRE_PERSISTENT -eq 'true' -and (!$env:FERROX_TEST_PFX_B64 -or !$env:FERROX_TEST_PFX_PASSWORD)) { throw 'Persistent lab signing requested but credentials are unavailable' }
             if ($env:FERROX_TEST_PFX_B64 -or $env:FERROX_TEST_PFX_PASSWORD) {
               if (!$env:FERROX_TEST_PFX_B64 -or !$env:FERROX_TEST_PFX_PASSWORD) { throw 'Both lab signing secrets are required' }
               [IO.File]::WriteAllBytes($pfx,[Convert]::FromBase64String($env:FERROX_TEST_PFX_B64))
@@ -93,7 +103,7 @@ jobs:
           if ($modules -notcontains 'ntoskrnl.exe' -or ($modules | Where-Object { $_ -notin 'ntoskrnl.exe','hal.dll' })) { throw "Unexpected SYS imports" }
           $imports | Out-File out/imports.txt
           $env:GITHUB_SHA | Out-File out/commit.txt
-          & cl /nologo /std:c++17 /EHsc /W4 /WX /O2 /DUNICODE /D_UNICODE "/Fo:out/LabBind.obj" "/Fe:out/FerroxLabBind.exe" "$pwd\installer\LabBind.cpp" /link setupapi.lib newdev.lib user32.lib advapi32.lib
+          & cl /nologo /std:c++17 /EHsc /W4 /WX /O2 /DUNICODE /D_UNICODE "/Fo:out/LabBind.obj" "/Fe:out/FerroxLabBind.exe" "$pwd\installer\LabBind.cpp" /link setupapi.lib newdev.lib user32.lib advapi32.lib cfgmgr32.lib
           if ($LASTEXITCODE) { throw 'Lab helper compile failed' }
           & out/FerroxLabBind.exe --self-test
           if ($LASTEXITCODE) { throw 'Lab helper policy test failed' }
