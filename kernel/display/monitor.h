@@ -61,7 +61,7 @@ static NTSTATUS Relations(PVOID context, DXGK_CHILD_DESCRIPTOR *list, ULONG size
     NTSTATUS status = STATUS_DEVICE_NOT_READY;
     if (!list) return STATUS_INVALID_PARAMETER;
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
-    if (a->topology.count) {
+    if (!InterlockedCompareExchange(&a->resetRequested,0,0) && a->topology.count) {
         status = STATUS_BUFFER_TOO_SMALL;
         if (size == (a->topology.count + 1u) * sizeof(*list)) {
             RtlZeroMemory(list, size); // Includes the required final sentinel.
@@ -89,6 +89,9 @@ static NTSTATUS Child(PVOID context, DXGK_CHILD_STATUS *child, BOOLEAN passive)
     UNREFERENCED_PARAMETER(passive); // Cache-only for both query types.
     if (!child) return STATUS_INVALID_PARAMETER;
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
+    if (InterlockedCompareExchange(&a->resetRequested,0,0)) {
+        Leave(a); return STATUS_DEVICE_NOT_READY;
+    }
     m = fx_monitor(&a->topology, child->ChildUid);
     if (m && child->Type == StatusConnection) {
         status = STATUS_DEVICE_NOT_READY;
@@ -109,6 +112,9 @@ static NTSTATUS Descriptor(PVOID context, ULONG id, DXGK_DEVICE_DESCRIPTOR *desc
     if (!desc || !desc->DescriptorBuffer || !desc->DescriptorLength)
         return STATUS_INVALID_PARAMETER;
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
+    if (InterlockedCompareExchange(&a->resetRequested,0,0)) {
+        Leave(a); return STATUS_DEVICE_NOT_READY;
+    }
     m = fx_monitor(&a->topology, id);
     if (!m) status = STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED;
     else if (m->link != FxConnected) status = STATUS_DEVICE_NOT_READY;
@@ -151,6 +157,9 @@ static NTSTATUS RecommendMonitorModes(HANDLE context, const DXGKARG_RECOMMENDMON
     if (!ops->pfnCreateNewModeInfo || !ops->pfnAddMode || !ops->pfnReleaseModeInfo)
         return STATUS_INVALID_PARAMETER;
     if (!Enter(a)) return STATUS_INVALID_DEVICE_STATE;
+    if (InterlockedCompareExchange(&a->resetRequested,0,0)) {
+        Leave(a); return STATUS_DEVICE_NOT_READY;
+    }
     monitor = fx_monitor(&a->topology, args->VideoPresentTargetId);
     candidate = fx_candidate_mode(&a->topology, monitor, &a->scratch);
     if (candidate) mode = *candidate;

@@ -4,6 +4,9 @@ Built for forgotten silicon.
 
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
 
+## v0.5.3 development (hardware-readiness work in progress)
+[Version 0.5.3](docs/V053.md) hardens diagnostic reset admission and adds a WDK link check for the native display and DDC candidates. The distributed diagnostic remains read-only and intentionally fails start. Physical initialization, operational callbacks, power/reset and qualification remain incomplete.
+
 ## v0.5.2 development (fixed-display integration candidate)
 [Version 0.5.2](docs/V052.md) adds a single-path pinned VidPN recommendation and native scanout session ownership, commit, visibility, presentation and teardown candidates. The fixed-display unit is still not linked into the active diagnostic SYS. A physical desktop has not been demonstrated.
 

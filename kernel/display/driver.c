@@ -162,7 +162,7 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
             if (InterlockedCompareExchange(&a->resetRequested, 0, 0))
                 status = STATUS_DEVICE_NOT_READY;
             else
-                status = AcquirePost(&a->display, dx, &resources);
+                status = AcquirePost(&a->display, dx, &resources, &a->resetRequested);
             FerroxRecordTrace(a,FxTracePost,status,a->display.info.Width,a->display.info.Height);
             if (NT_SUCCESS(status)) {
                 verified |= FxGatePost;
@@ -173,7 +173,9 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         }
         InvalidateDisplay(a);
         // No display start until the remaining VidPN and present contracts exist.
-        if (NT_SUCCESS(status)) status = STATUS_NOT_SUPPORTED;
+        if (InterlockedCompareExchange(&a->resetRequested,0,0))
+            status = STATUS_DEVICE_NOT_READY;
+        else if (NT_SUCCESS(status)) status = STATUS_NOT_SUPPORTED;
         fx_transition(&a->phase, FxFail);
         FerroxRecordTrace(a,FxTraceStartResult,status,verified,fx_display_missing(verified));
     }

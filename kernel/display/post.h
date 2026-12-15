@@ -21,11 +21,12 @@ typedef struct {
 
 _IRQL_requires_(PASSIVE_LEVEL)
 static NTSTATUS AcquirePost(POST_DISPLAY *display, DXGKRNL_INTERFACE *dx,
-    const FX_RESOURCES *resources)
+    const FX_RESOURCES *resources, volatile LONG *reset)
 {
     DXGK_DISPLAY_INFORMATION *info = &display->info;
     FX_POST post = {0};
     NTSTATUS status;
+    if (!reset || InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
     if (display->acquired || dx->Version < DXGKDDI_INTERFACE_VERSION_WIN8 ||
         dx->Size < RTL_SIZEOF_THROUGH_FIELD(DXGKRNL_INTERFACE, DxgkCbAcquirePostDisplayOwnership) ||
         !dx->DxgkCbAcquirePostDisplayOwnership) return STATUS_NOT_SUPPORTED;
@@ -33,6 +34,7 @@ static NTSTATUS AcquirePost(POST_DISPLAY *display, DXGKRNL_INTERFACE *dx,
     status = dx->DxgkCbAcquirePostDisplayOwnership(dx->DeviceHandle, info);
     if (status != STATUS_SUCCESS) return NT_SUCCESS(status) ? STATUS_UNSUCCESSFUL : status;
     display->acquired = TRUE;
+    if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
     if (!info->Width || info->PhysicAddress.QuadPart <= 0)
         return STATUS_DEVICE_NOT_READY;
     switch (info->ColorFormat) {
@@ -46,9 +48,14 @@ static NTSTATUS AcquirePost(POST_DISPLAY *display, DXGKRNL_INTERFACE *dx,
     post.physical = (ULONGLONG)info->PhysicAddress.QuadPart;
     post.target = info->TargetId;
     post.acpi = info->AcpiId;
+    if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
     if (!fx_frame_attach(&display->frame, &post, resources->ranges, resources->count,
                          MapPost, UnmapPost))
         return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (InterlockedCompareExchange(reset,0,0)) {
+        fx_frame_detach(&display->frame);
+        return STATUS_DEVICE_NOT_READY;
+    }
     DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_INFO_LEVEL,
         "Ferrox POST %ux%u pitch=%u format=%u target=%u mapped read-only\n",
         info->Width, info->Height, info->Pitch, (UINT)info->ColorFormat, info->TargetId);

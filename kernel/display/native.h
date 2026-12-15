@@ -20,8 +20,9 @@ static int ReadNativeRegister(void *context,unsigned reg,unsigned *value)
     PHYSICAL_ADDRESS cpu={0};
     volatile ULONG *page;
     ULONG bytes=0,offset=reg&~4095u;
+    unsigned observed;
     NTSTATUS status;
-    if(!p || !value || !fx_native_allowed(reg) || (reg&3u) ||
+    if(!p || !p->reset || !p->resources || !p->dx || !p->pdo || !value || !fx_native_allowed(reg) || (reg&3u) ||
        KeGetCurrentIrql()!=PASSIVE_LEVEL ||
        InterlockedCompareExchange(p->reset,0,0)) return 0;
     r=p->resources;
@@ -36,6 +37,7 @@ static int ReadNativeRegister(void *context,unsigned reg,unsigned *value)
        !(pci.Status&PCI_STATUS_CAPABILITIES_LIST) ||
        pci.u.type0.BaseAddresses[0]!=r->barRaw ||
        !ferrox_d0((const UCHAR *)&pci,bytes,pci.u.type0.CapabilitiesPtr)) return 0;
+    if(InterlockedCompareExchange(p->reset,0,0))return 0;
     status=TranslatePage(p->pdo,r->barRaw+offset,&cpu);
     if(status!=STATUS_SUCCESS || (ULONGLONG)cpu.QuadPart!=r->barCpu+offset ||
        InterlockedCompareExchange(p->reset,0,0)) return 0;
@@ -44,9 +46,11 @@ static int ReadNativeRegister(void *context,unsigned reg,unsigned *value)
     if(InterlockedCompareExchange(p->reset,0,0)) {
         MmUnmapIoSpace((PVOID)page,PAGE_SIZE);return 0;
     }
-    *value=(unsigned)READ_REGISTER_ULONG(page+((reg&4095u)/4u));
+    observed=(unsigned)READ_REGISTER_ULONG(page+((reg&4095u)/4u));
     MmUnmapIoSpace((PVOID)page,PAGE_SIZE);
-    return !InterlockedCompareExchange(p->reset,0,0);
+    if(InterlockedCompareExchange(p->reset,0,0) || observed==~0u)return 0;
+    *value=observed;
+    return 1;
 }
 static int SampleNativeHpd(void *context,unsigned gpio)
 {
