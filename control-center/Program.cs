@@ -66,7 +66,6 @@ namespace Ferrox.ControlCenter {
         private readonly List<string> log=new List<string>();
         private readonly Panel body;
         private readonly Label headerStatus;
-        private string page="Overview";
         private Label updateStatus, installedLabel, availableLabel;
         private ProgressBar progress;
         private Button update,rollback,check,cancel;
@@ -120,7 +119,7 @@ namespace Ferrox.ControlCenter {
         private static Button Action(Panel p,string text,int x,int y,int width,Action handler,bool accent=false) {var b=MakeButton(text,accent);b.Location=new Point(x,y);b.Width=width;b.Click+=delegate{handler();};p.Controls.Add(b);return b;}
         private void Record(string s){log.Add(DateTime.Now.ToString("HH:mm:ss")+"  "+s);}
         private void ShowPage(string name) {
-            page=name;body.SuspendLayout();while(body.Controls.Count>0)body.Controls[0].Dispose();
+            body.SuspendLayout();while(body.Controls.Count>0)body.Controls[0].Dispose();
             metricLabels.Clear();graphs.Clear();updateStatus=installedLabel=availableLabel=null;progress=null;update=rollback=check=cancel=null;channelBox=null;
             foreach(var kv in navigation){kv.Value.BackColor=kv.Key==name?Theme.Red:Theme.Sidebar;kv.Value.FlatAppearance.BorderColor=kv.Key==name?Theme.Red:Theme.Sidebar;}
             var root=Stack();body.Controls.Add(root);
@@ -167,7 +166,7 @@ namespace Ferrox.ControlCenter {
             var c=Card();At(c,"Driver update center",17,Theme.Text,18,15,true);
             installedLabel=At(c,"",11,Theme.Text,20,54);availableLabel=At(c,"",11,Theme.Green,20,83);
             updateStatus=At(c,"",10,Theme.Muted,20,113);
-            progress=new ProgressBar{Location=new Point(20,145),Height=13,Width=500,Maximum=100,Style=ProgressBarStyle.Continuous,Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};c.Controls.Add(progress);
+            progress=new ProgressBar{Location=new Point(20,145),Height=13,Width=500,Maximum=100,Style=ProgressBarStyle.Continuous,Anchor=AnchorStyles.Top|AnchorStyles.Left};c.Controls.Add(progress);var bar=progress;c.Resize+=delegate{bar.Width=Math.Max(100,c.ClientSize.Width-40);};
             check=Action(c,"Check for updates",20,180,170,delegate{state.Check();Record(state.Status);RefreshState();});
             update=Action(c,"Simulate update",200,180,170,delegate{if(state.Begin())Record("Demo update started.");RefreshState();},true);
             cancel=Action(c,"Cancel",380,180,105,delegate{if(state.Cancel())Record(state.Status);RefreshState();});
@@ -182,7 +181,7 @@ namespace Ferrox.ControlCenter {
         private void Performance(TableLayoutPanel root) {
             Add(root,MetricRow(),140);
             var c=Card();At(c,"GPU activity  /  simulated",15,Theme.Text,18,13,true);
-            var graph=new Sparkline{Location=new Point(20,50),Size=new Size(620,112),Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};graphs.Add(graph);c.Controls.Add(graph);
+            var graph=new Sparkline{Location=new Point(20,50),Size=new Size(620,112),Anchor=AnchorStyles.Top|AnchorStyles.Left};graphs.Add(graph);c.Controls.Add(graph);c.Resize+=delegate{graph.Width=Math.Max(100,c.ClientSize.Width-40);};
             Add(root,c,195);
             var o=Card();At(o,"Overlay preview",15,Theme.Text,18,13,true);
             At(o,"Floating telemetry window. No game injection or real GPU counters.",10,Theme.Muted,20,50);
@@ -199,8 +198,8 @@ namespace Ferrox.ControlCenter {
         }
         private void Diagnostics(TableLayoutPanel root) {
             var c=Card();At(c,"Activity log",16,Theme.Text,18,15,true);
-            var box=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BackColor=Theme.Bg,ForeColor=Theme.Text,BorderStyle=BorderStyle.FixedSingle,Font=new Font("Consolas",10),Location=new Point(20,55),Size=new Size(620,200),Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right,Text=string.Join(Environment.NewLine,log.ToArray())};
-            c.Controls.Add(box);Action(c,"Refresh",20,273,130,delegate{box.Text=string.Join(Environment.NewLine,log.ToArray());});
+            var box=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BackColor=Theme.Bg,ForeColor=Theme.Text,BorderStyle=BorderStyle.FixedSingle,Font=new Font("Consolas",10),Location=new Point(20,55),Size=new Size(620,200),Anchor=AnchorStyles.Top|AnchorStyles.Left,Text=string.Join(Environment.NewLine,log.ToArray())};
+            c.Controls.Add(box);c.Resize+=delegate{box.Width=Math.Max(100,c.ClientSize.Width-40);};Action(c,"Refresh",20,273,130,delegate{box.Text=string.Join(Environment.NewLine,log.ToArray());});
             Action(c,"Export demo log",160,273,165,delegate{
                 using(var dialog=new SaveFileDialog{FileName="ferrox-preview-log.txt",Filter="Text file (*.txt)|*.txt"})if(dialog.ShowDialog(this)==DialogResult.OK) {
                     try {File.WriteAllLines(dialog.FileName,log.ToArray());Record("Demo log exported.");box.Text=string.Join(Environment.NewLine,log.ToArray());}
