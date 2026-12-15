@@ -1,0 +1,193 @@
+// Isolated-lab diagnostic binding only. Never changes trust or reboots.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <setupapi.h>
+#include <newdev.h>
+#include <initguid.h>
+#include <devguid.h>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+#include <cwchar>
+#include <cwctype>
+#include <stdexcept>
+namespace fs = std::filesystem;
+struct DeviceSet {
+    HDEVINFO h;
+    ~DeviceSet(){ if(h!=INVALID_HANDLE_VALUE) SetupDiDestroyDeviceInfoList(h); }
+};
+static bool fail(const wchar_t* text) {
+    const DWORD error=GetLastError();
+    std::wcerr<<text<<L" (Windows error "<<error<<L")\n";
+    return false;
+}
+static bool matches(const std::wstring& id) {
+    return _wcsicmp(id.c_str(),L"PCI\\VEN_10DE&DEV_1081&CC_0300")==0 ||
+           _wcsicmp(id.c_str(),L"PCI\\VEN_10DE&DEV_1086&CC_0300")==0;
+}
+static bool oemInf(const std::wstring& s) {
+    if(s.size()<8 || _wcsnicmp(s.c_str(),L"oem",3)!=0 ||
+       _wcsicmp(s.c_str()+s.size()-4,L".inf")!=0)return false;
+    for(size_t i=3;i<s.size()-4;++i)if(s[i]<L'0'||s[i]>L'9')return false;
+    return true;
+}
+static bool matchingDevice(HDEVINFO set, SP_DEVINFO_DATA& d) {
+    wchar_t ids[4096]={};
+    DWORD type=0, needed=0;
+    for(DWORD prop : {SPDRP_HARDWAREID,SPDRP_COMPATIBLEIDS}) {
+        if(!SetupDiGetDeviceRegistryPropertyW(set,&d,prop,&type,
+            reinterpret_cast<PBYTE>(ids),sizeof(ids),&needed) ||
+           type!=REG_MULTI_SZ || needed<2*sizeof(wchar_t) ||
+           needed>sizeof(ids) || needed%sizeof(wchar_t))continue;
+        size_t n=needed/sizeof(wchar_t);
+        if(ids[n-1] || ids[n-2])continue;
+        for(size_t i=0;i<n && ids[i];) {
+            std::wstring id(ids+i);
+            if(matches(id))return true;
+            i+=id.size()+1;
+        }
+    }
+    return false;
+}
+static bool primaryIsAmd() {
+    if(GetSystemMetrics(SM_REMOTESESSION))return false;
+    unsigned primary=0;
+    for(DWORD i=0;;++i) {
+        DISPLAY_DEVICEW dd={};dd.cb=sizeof(dd);
+        if(!EnumDisplayDevicesW(nullptr,i,&dd,0))break;
+        if(dd.StateFlags&DISPLAY_DEVICE_PRIMARY_DEVICE) {
+            ++primary;
+            if(!(dd.StateFlags&DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) ||
+               _wcsnicmp(dd.DeviceID,L"PCI\\VEN_1002&",13)!=0)return false;
+        }
+    }
+    return primary==1;
+}
+static bool selectTarget(HDEVINFO set,SP_DEVINFO_DATA& selected,std::wstring& id) {
+    unsigned count=0;
+    for(DWORD i=0;;++i) {
+        SP_DEVINFO_DATA d={};d.cbSize=sizeof(d);
+        if(!SetupDiEnumDeviceInfo(set,i,&d)) {
+            if(GetLastError()!=ERROR_NO_MORE_ITEMS)return fail(L"Device enumeration failed");
+            break;
+        }
+        if(!matchingDevice(set,d))continue;
+        wchar_t name[512]={};
+        if(!SetupDiGetDeviceInstanceIdW(set,&d,name,512,nullptr))return fail(L"Cannot identify device");
+        if(_wcsnicmp(name,L"PCI\\VEN_10DE&DEV_",17)!=0)return false;
+        selected=d;id=name;++count;
+    }
+    return count==1;
+}
+static std::wstring currentInf(HDEVINFO set,SP_DEVINFO_DATA& d) {
+    HKEY key=SetupDiOpenDevRegKey(set,&d,DICS_FLAG_GLOBAL,0,DIREG_DRV,KEY_QUERY_VALUE);
+    if(key==INVALID_HANDLE_VALUE)return L"";
+    wchar_t value[260]={};
+    DWORD type=0,size=sizeof(value);
+    LSTATUS rc=RegQueryValueExW(key,L"InfPath",nullptr,&type,reinterpret_cast<LPBYTE>(value),&size);
+    RegCloseKey(key);
+    if(rc!=ERROR_SUCCESS || type!=REG_SZ || size<sizeof(wchar_t) ||
+       size>sizeof(value) || size%sizeof(wchar_t) || value[size/sizeof(wchar_t)-1])return L"";
+    return value;
+}
+static bool backupDriver(const std::wstring& original,const fs::path& folder) {
+    if(!oemInf(original))return false;
+    if(!fs::create_directory(folder))return false;
+    wchar_t system[MAX_PATH]={};
+    const UINT n=GetSystemDirectoryW(system,MAX_PATH);
+    if(!n || n>=MAX_PATH)return false;
+    const std::wstring exe=(fs::path(system)/L"pnputil.exe").wstring();
+    std::wstring cmd=L"\""+exe+L"\" /export-driver "+original+L" \""+folder.wstring()+L"\"";
+    STARTUPINFOW si={};si.cb=sizeof(si);PROCESS_INFORMATION pi={};
+    if(!CreateProcessW(exe.c_str(),&cmd[0],nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi))
+        return fail(L"Backup process failed");
+    CloseHandle(pi.hThread);
+    DWORD wait=WaitForSingleObject(pi.hProcess,INFINITE),code=1;
+    if(wait==WAIT_OBJECT_0)GetExitCodeProcess(pi.hProcess,&code);
+    CloseHandle(pi.hProcess);
+    if(code)return false;
+    for(const auto& entry:fs::recursive_directory_iterator(folder))
+        if(entry.is_regular_file() && _wcsicmp(entry.path().extension().c_str(),L".inf")==0)return true;
+    return false;
+}
+static bool bind(HDEVINFO set,SP_DEVINFO_DATA& d,const fs::path& inf) {
+    SP_DEVINSTALL_PARAMS_W params={};params.cbSize=sizeof(params);
+    if(!SetupDiGetDeviceInstallParamsW(set,&d,&params))return fail(L"Read install parameters");
+    params.Flags|=DI_ENUMSINGLEINF;
+    if(inf.wstring().size()>=MAX_PATH)return false;
+    if(wcscpy_s(params.DriverPath,MAX_PATH,inf.c_str()))return false;
+    if(!SetupDiSetDeviceInstallParamsW(set,&d,&params))return fail(L"Set single INF search");
+    if(!SetupDiBuildDriverInfoList(set,&d,SPDIT_COMPATDRIVER))return fail(L"Build compatible driver list");
+    SP_DRVINFO_DATA_W info={};info.cbSize=sizeof(info);
+    bool ok=false;
+    if(SetupDiEnumDriverInfoW(set,&d,SPDIT_COMPATDRIVER,0,&info) &&
+       _wcsicmp(info.ProviderName,L"Ferrox Project")==0 &&
+       info.DriverVersion==0x0000000500030000ULL) {
+        SP_DRVINFO_DATA_W second={};second.cbSize=sizeof(second);
+        if(!SetupDiEnumDriverInfoW(set,&d,SPDIT_COMPATDRIVER,1,&second) &&
+           GetLastError()==ERROR_NO_MORE_ITEMS && primaryIsAmd()) {
+            BOOL reboot=FALSE;
+            ok=DiInstallDevice(nullptr,set,&d,&info,0,&reboot)!=FALSE;
+            if(!ok)fail(L"DiInstallDevice returned failure");
+            if(reboot)std::wcout<<L"Windows requests a reboot. No automatic reboot will occur.\n";
+        } else std::wcerr<<L"Ambiguous driver or primary display changed.\n";
+    } else std::wcerr<<L"No exact matching Ferrox 0.5.3 driver.\n";
+    SetupDiDestroyDriverInfoList(set,&d,SPDIT_COMPATDRIVER);
+    return ok;
+}
+static int run(const fs::path& inf) {
+    if(!primaryIsAmd()) { std::wcerr<<L"Requires a local AMD primary display. No changes.\n";return 3; }
+    if(!inf.is_absolute() || !fs::is_regular_file(inf) ||
+       _wcsicmp(inf.filename().c_str(),L"Ferrox.inf")!=0)return 3;
+    DeviceSet set{SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY,nullptr,nullptr,DIGCF_PRESENT)};
+    if(set.h==INVALID_HANDLE_VALUE)return 3;
+    SP_DEVINFO_DATA target={};std::wstring id;
+    if(!selectTarget(set.h,target,id)) {
+        std::wcerr<<L"Requires exactly one present matching GTX 570. No changes.\n";return 3;
+    }
+    const auto old=currentInf(set.h,target);
+    if(!oemInf(old)) {std::wcerr<<L"No exportable original OEM driver. No changes.\n";return 3;}
+    const fs::path root=inf.parent_path().parent_path(), backup=root/L"original-driver-backup";
+    std::wcout<<L"Target: "<<id<<L"\nOriginal: "<<old
+        <<L"\nBackup: "<<backup.c_str()
+        <<L"\nThe diagnostic intentionally fails StartDevice. Expect Code 10 and no output on this card."
+        <<L"\nOnly proceed on an isolated, reviewed Windows lab with debugger and recovery."
+        <<L"\nType BIND DIAGNOSTIC to export the original and attempt binding: ";
+    std::wstring confirmation;std::getline(std::wcin,confirmation);
+    if(confirmation!=L"BIND DIAGNOSTIC")return 4;
+    if(!backupDriver(old,backup)) {std::wcerr<<L"Backup failed. No binding attempted.\n";return 5;}
+    {
+        std::wofstream record(root/L"binding-record.txt");
+        record<<L"Target: "<<id<<L"\nOriginal INF: "<<old<<L"\nBackup: "<<backup.c_str()<<L"\n";
+        if(!record)return 5;
+    }
+    // Fresh device set prevents using a stale selection after backup.
+    DeviceSet fresh{SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY,nullptr,nullptr,DIGCF_PRESENT)};
+    SP_DEVINFO_DATA now={};std::wstring nowId;
+    if(fresh.h==INVALID_HANDLE_VALUE || !primaryIsAmd() ||
+       !selectTarget(fresh.h,now,nowId) || nowId!=id || currentInf(fresh.h,now)!=old)return 5;
+    bool ok=bind(fresh.h,now,inf);
+    {
+        std::wofstream record(root/L"binding-record.txt",std::ios::app);
+        record<<L"DiInstallDevice result: "<<(ok?L"accepted":L"failed")<<L"\n";
+    }
+    std::wcout<<L"Binding attempt "<<(ok?L"accepted":L"failed")
+        <<L". Neither result proves GPU initialization. Collect debugger output; follow BRINGUP.md to restore.\n";
+    return ok?0:6;
+}
+int wmain(int argc,wchar_t** argv) {
+    if(argc==2 && std::wstring(argv[1])==L"--self-test")
+        return matches(L"PCI\\VEN_10DE&DEV_1081&CC_0300") &&
+            matches(L"pci\\ven_10de&dev_1086&cc_0300") &&
+            !matches(L"PCI\\VEN_1002&DEV_1081&CC_0300") &&
+            oemInf(L"oem42.inf") && !oemInf(L"oem.inf") &&
+            !oemInf(L"oem1.inf.bak") ? 0:1;
+    int result=2;
+    try {if(argc==2)result=run(fs::path(argv[1]));}
+    catch(const std::exception& e){std::cerr<<e.what()<<'\n';result=7;}
+    std::wcout<<L"\nPress Enter to close. No automatic retry or reboot.\n";
+    std::wstring line;std::getline(std::wcin,line);
+    return result;
+}

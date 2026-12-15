@@ -10,7 +10,7 @@ using System.Collections.Generic;
 internal static class Setup {
     private static readonly string[] Names = {
         "package/Ferrox.inf", "package/Ferrox.sys", "package/Ferrox.cat",
-        "Ferrox.cer", "ferrox-monitor.exe", "BRINGUP.md", "commit.txt", "hashes.txt"
+        "Ferrox.cer", "ferrox-monitor.exe", "FerroxLabBind.exe", "BRINGUP.md", "commit.txt", "hashes.txt"
     };
     private static Assembly Self { get { return Assembly.GetExecutingAssembly(); } }
     private static Stream Open(string name) {
@@ -73,19 +73,20 @@ internal static class Setup {
         if (args.Length != 0) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        var form = new Form { Text = "Ferrox v0.5.3 | Diagnostic Setup", ClientSize = new Size(530,310),
+        var form = new Form { Text = "Ferrox v0.5.3 | Diagnostic Setup", ClientSize = new Size(530,365),
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
         var title = new Label { Text = "FERROX", Font = new Font("Segoe UI",23,FontStyle.Bold), AutoSize = true, Location = new Point(22,16) };
         var description = new Label { Location = new Point(25,70), Size = new Size(480,115), Font = new Font("Segoe UI",10),
-            Text = "Install the diagnostic package and monitor utility into your local application folder.\r\n\r\nThis is NOT a working display driver. Driver start intentionally fails. Setup never binds the GPU, imports certificates, changes boot security or restarts Windows." };
+            Text = "Install the diagnostic package and monitor utility into your local application folder.\r\n\r\nThis is NOT a working display driver. Driver start intentionally fails. Lab-only binding requires explicit confirmation and a driver backup. Setup never imports certificates, changes boot security or restarts Windows." };
         var install = new Button { Text = "Install package", Location = new Point(25,195), Size = new Size(145,37) };
         var stage = new Button { Text = "Stage driver (lab only)", Location = new Point(180,195), Size = new Size(170,37), Enabled = false };
         var open = new Button { Text = "Open folder", Location = new Point(360,195), Size = new Size(140,37), Enabled = false };
-        var status = new Label { Location = new Point(25,245), Size = new Size(480,48), Text = "Ready. No driver changes have been made." };
+        var bind = new Button { Text = "Attempt diagnostic driver install (lab only)", Location = new Point(25,242), Size = new Size(475,37), Enabled = false };
+        var status = new Label { Location = new Point(25,290), Size = new Size(480,48), Text = "Ready. No driver changes have been made." };
         string folder = null;
         install.Click += delegate {
             try {
-                folder = Extract(); install.Enabled = false; stage.Enabled = true; open.Enabled = true;
+                folder = Extract(); install.Enabled = false; stage.Enabled = true; open.Enabled = true; bind.Enabled = true;
                 status.Text = "Package installed locally. No driver has been bound.";
             } catch(Exception e) { MessageBox.Show(form,e.Message,"Setup failed",MessageBoxButtons.OK,MessageBoxIcon.Error); }
         };
@@ -110,7 +111,24 @@ internal static class Setup {
                 }
             } catch(Exception e) { MessageBox.Show(form,e.Message,"Staging failed",MessageBoxButtons.OK,MessageBoxIcon.Error); }
         };
-        form.Controls.AddRange(new Control[]{title,description,install,stage,open,status});
+        bind.Click += delegate {
+            if(MessageBox.Show(form,"This attempts to bind the intentionally failing diagnostic driver to a single secondary GTX 570. Only use an independently reviewed isolated Windows lab with debugger, recovery media, image backup and existing test trust. Continue to the hardware check and second confirmation?", "Diagnostic binding",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+            try {
+                foreach(string n in new[]{"package/Ferrox.inf","package/Ferrox.sys","package/Ferrox.cat","FerroxLabBind.exe"}) {
+                    using(Stream a=Open(n))
+                    using(Stream b=File.OpenRead(Path.Combine(folder,n.Replace('/',Path.DirectorySeparatorChar))))
+                        if(Digest(a)!=Digest(b))throw new IOException("Package changed: "+n);
+                }
+                var psi = new ProcessStartInfo(Path.Combine(folder,"FerroxLabBind.exe"),
+                    "\""+Path.Combine(folder,"package","Ferrox.inf")+"\"") {UseShellExecute=true,Verb="runas"};
+                using(Process p=Process.Start(psi)) {
+                    if(p==null)throw new InvalidOperationException("Could not launch lab helper.");
+                    p.WaitForExit();
+                    status.Text="Lab helper exit "+p.ExitCode+". See console/backup record; a functioning driver is not established.";
+                }
+            } catch(Exception e) {MessageBox.Show(form,e.Message,"Binding failed",MessageBoxButtons.OK,MessageBoxIcon.Error);}
+        };
+        form.Controls.AddRange(new Control[]{title,description,install,stage,open,bind,status});
         Application.Run(form);
         return 0;
     }
