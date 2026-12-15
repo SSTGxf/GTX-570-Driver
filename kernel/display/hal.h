@@ -2,12 +2,15 @@
 #include <initguid.h>
 #include <wdmguid.h>
 #include "../../include/gtx570/gf110_probe.h"
+#include "../../include/gtx570/pcie_link.h"
 
 typedef struct {
     FERROX_RANGE ranges[FERROX_MAX_RANGES];
     unsigned count, device, boot0;
     unsigned barRaw, barLength;
     ULONGLONG barCpu;
+    FX_PCIE_LINK link;
+    unsigned linkValid;
 } FX_RESOURCES;
 
 static IO_COMPLETION_ROUTINE BusQueryComplete;
@@ -124,6 +127,7 @@ static NTSTATUS IdentifyAdapter(DXGKRNL_INTERFACE *dx, PDEVICE_OBJECT pdo, FX_RE
         return STATUS_DEVICE_NOT_READY;
 
     out->device = pci.DeviceID;
+    out->linkValid=(unsigned)fx_pcie_link((const unsigned char *)&pci,bytes,pci.u.type0.CapabilitiesPtr,&out->link);
     bar = pci.u.type0.BaseAddresses[0];
     if (!bar || (bar & (PAGE_SIZE - 1))) return STATUS_DEVICE_CONFIGURATION_ERROR;
     if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;

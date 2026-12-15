@@ -110,6 +110,10 @@ jobs:
           Remove-Item out/LabBind.obj
           Copy-Item docs/BRINGUP.md out/BRINGUP.md
           Copy-Item docs/SIGNING.md out/SIGNING.md
+          Copy-Item scripts/Collect-GF110Baseline.ps1 out/Collect-GF110Baseline.ps1
+          # Parse the script and execute read-only inventory on CI (no GTX 570 expected).
+          & out/Collect-GF110Baseline.ps1 -OutputPath out/baseline-ci.json
+          if (!(Test-Path out/baseline-ci.json)) { throw 'Baseline report missing' }
           Get-FileHash "$pkg\Ferrox.sys","$pkg\Ferrox.cat","$pkg\Ferrox.inf","out\Ferrox.cer","out\ferrox-monitor.exe","out\FerroxLabBind.exe","out\BRINGUP.md","out\SIGNING.md","out\commit.txt" | ForEach-Object {
             "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
           } | Tee-Object -FilePath out/hashes.txt

@@ -2,6 +2,7 @@
 #include "trace_reader.hpp"
 #include "gf110_probe.h"
 #include "display_gate.h"
+#include "pcie_link.h"
 
 namespace ferrox {
 /* A diagnostic verdict is deliberately not a display/driver qualification.
@@ -13,6 +14,8 @@ struct ProbeEvidence {
     std::uint64_t last{};
     std::uint32_t step{},nativeSeen{},adapter{};
     bool removed{};
+    bool linkOk{};
+    unsigned linkGeneration{},linkWidth{};
     bool bad{},identity{},post{},result{};
     ProbeVerdict verdict{ProbeVerdict::incomplete};
     void accept(const TraceLine &t)
@@ -39,7 +42,7 @@ struct ProbeEvidence {
                 ferrox_boot0_match(t.y);
             if(t.status==0 && !identity) {bad=true;verdict=ProbeVerdict::invalid;return;}
             step=3;ok=true;
-        } else if(step==3 && identity && t.event>=10 && t.event<=13) {
+        } else if(step==3 && identity && t.event>=10 && t.event<=15) {
             // Native observations are optional, but a duplicate singleton,
             // impossible successful value or nonzero failed value is invalid.
             const unsigned bit=1u<<(t.event-10u);
@@ -53,6 +56,13 @@ struct ProbeEvidence {
                 ok=ok && t.x<=65535 && t.y;
             if(t.event>=10 && t.event<=12 && t.status!=0)
                 ok=ok && !t.x && !t.y;
+            if(t.event==14 || t.event==15) {
+                if(t.status==0)ok=ok && t.x>=1 && t.x<=2 && fx_pcie_width(t.y) && t.y<=16;
+                else ok=ok && !t.x && !t.y;
+                if(t.event==14){linkOk=t.status==0;linkGeneration=t.x;linkWidth=t.y;}
+                else ok=ok && (nativeSeen&(1u<<4)) && (linkOk==(t.status==0)) &&
+                    (!linkOk || (t.x>=linkGeneration && t.y>=linkWidth));
+            }
         } else if(step==3 && identity && t.event==4) {
             post=t.status==0 && t.x && t.y && t.x<=16384 && t.y<=16384;
             if(t.status==0 && !post) {bad=true;verdict=ProbeVerdict::invalid;return;}
@@ -60,7 +70,7 @@ struct ProbeEvidence {
         } else if((step==3 || step==4) && t.event==5) {
             unsigned expected=(identity?static_cast<unsigned>(FxGateIdentity):0u)|
                 (post?static_cast<unsigned>(FxGatePost):0u);
-            ok=t.status!=0 && t.x==expected && t.y==fx_display_missing(expected) &&
+            ok=(((nativeSeen>>4)&3u)==0u || ((nativeSeen>>4)&3u)==3u) && t.status!=0 && t.x==expected && t.y==fx_display_missing(expected) &&
                 (!identity || step==4);
             if(ok) {
                 result=true;

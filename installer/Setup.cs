@@ -191,7 +191,7 @@ internal static class Setup {
         if (args.Length != 0) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        var form = new Form { Text = "Ferrox v0.5.5 | Diagnostic Setup", ClientSize = new Size(530,505),
+        var form = new Form { Text = "Ferrox v0.5.6 | Diagnostic Setup", ClientSize = new Size(530,505),
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
         var title = new Label { Text = "FERROX", Font = new Font("Segoe UI",23,FontStyle.Bold), AutoSize = true, Location = new Point(22,16) };
         var description = new Label { Location = new Point(25,70), Size = new Size(480,115), Font = new Font("Segoe UI",10),
@@ -268,10 +268,11 @@ internal static class Setup {
                     if(p==null)throw new InvalidOperationException("Could not launch lab helper.");
                     p.WaitForExit();
                     status.Text=p.ExitCode==0 ? "Diagnostic attempt accepted; original NVIDIA driver verified. See binding record." :
+                        p.ExitCode==4 ? "Binding cancelled before driver backup or replacement." :
                         p.ExitCode==8 ? "RESTORATION UNVERIFIED. Follow BRINGUP.md. Do not retry." :
                         "Diagnostic helper exit "+p.ExitCode+". Inspect console and binding record.";
                     bind.Enabled=false;
-                    if(p.ExitCode!=0)remove.Enabled=false;
+                    if(p.ExitCode!=0 && p.ExitCode!=4)remove.Enabled=false;
                     Log(folder,"Diagnostic binding helper exit "+p.ExitCode);
                 }
             } catch(Exception e) {bind.Enabled=false;remove.Enabled=false;Log(folder,e.Message);MessageBox.Show(form,e.Message,"Binding failed",MessageBoxButtons.OK,MessageBoxIcon.Error);}

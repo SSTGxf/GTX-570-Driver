@@ -145,6 +145,10 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         FerroxRecordTrace(a,FxTraceIdentify,status,resources.device,resources.boot0);
         if (fx_init_identity(&init, NT_SUCCESS(status))) {
             verified |= FxGateIdentity;
+            FerroxRecordTrace(a,FxTracePcie,resources.linkValid?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
+                resources.link.generation,resources.link.width);
+            FerroxRecordTrace(a,FxTracePcieMax,resources.linkValid?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
+                resources.link.maxGeneration,resources.link.maxWidth);
             probe.pdo=a->pdo;probe.dx=dx;probe.resources=&resources;probe.reset=&a->resetRequested;
             nativeIo.context=&probe;nativeIo.read=ReadNativeRegister;
             sampled=fx_native_vram(&nativeIo,&x,&y);
@@ -178,7 +182,7 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         }
         (void)fx_init_finish(&init,InterlockedCompareExchange(&a->resetRequested,0,0));
         DbgPrintEx(DPFLTR_IHVVIDEO_ID,DPFLTR_INFO_LEVEL,
-            "FerroxInit v=1 id=%u stage=%u evidence=%x cold-init=blocked engines=unqualified\\n",
+            "FerroxInit v=1 id=%u stage=%u evidence=%x cold-init=blocked engines=unqualified\n",
             a->traceId,(UINT)init.stage,init.evidence);
         InvalidateDisplay(a);
         // No display start until the remaining VidPN and present contracts exist.

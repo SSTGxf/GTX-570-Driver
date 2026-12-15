@@ -38,6 +38,17 @@ int main()
     validNative.accept(t(7,4,0xc00000a3));
     validNative.accept(t(8,5,0xc00000a3,1,0x1fe));
     CHECK(validNative.verdict==ProbeVerdict::identity_only);
+    auto link=identified();
+    link.accept(t(4,14,0,1,8));link.accept(t(5,15,0,2,16));
+    link.accept(t(6,4,0xc00000a3));link.accept(t(7,5,0xc00000a3,1,0x1fe));
+    CHECK(link.verdict==ProbeVerdict::identity_only);
+    auto inconsistentLink=identified();
+    inconsistentLink.accept(t(4,14,0,2,16));inconsistentLink.accept(t(5,15,0,1,8));
+    CHECK(inconsistentLink.verdict==ProbeVerdict::invalid);
+    auto partialLink=identified();
+    partialLink.accept(t(4,14,0,2,16));partialLink.accept(t(5,4,0xc00000a3));
+    partialLink.accept(t(6,5,0xc00000a3,1,0x1fe));
+    CHECK(partialLink.verdict==ProbeVerdict::invalid);
     auto duplicate=identified();duplicate.accept(t(4,10,0,1280,5));
     duplicate.accept(t(5,10,0,1280,5));
     CHECK(duplicate.verdict==ProbeVerdict::invalid);

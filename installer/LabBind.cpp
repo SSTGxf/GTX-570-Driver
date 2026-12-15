@@ -140,7 +140,7 @@ static bool bind(HDEVINFO set,SP_DEVINFO_DATA& d,const fs::path& inf,bool restor
     bool ok=false;
     if(SetupDiEnumDriverInfoW(set,&d,SPDIT_COMPATDRIVER,0,&info) &&
        _wcsicmp(info.ProviderName,restore?L"NVIDIA":L"Ferrox Project")==0 &&
-       (restore || info.DriverVersion==0x0000000500050000ULL)) {
+       (restore || info.DriverVersion==0x0000000500060000ULL)) {
         SP_DRVINFO_DATA_W second={};second.cbSize=sizeof(second);
         if(!SetupDiEnumDriverInfoW(set,&d,SPDIT_COMPATDRIVER,1,&second) &&
            GetLastError()==ERROR_NO_MORE_ITEMS && primaryIsAmd()) {

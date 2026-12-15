@@ -53,7 +53,9 @@ int main(int argc,char **argv)
         if(t.event==11 && t.status==0) std::cout<<" candidate-temperature-C="<<t.x;
         if(t.event==12 && t.status==0) std::cout<<" raw-tach-count="<<t.x<<" period="<<t.y;
         if(t.event==13) std::cout<<" DCB-target="<<t.x<<" HPD-state="<<t.y;
-        if(t.event>=10 && t.event<=13 && t.status!=0) std::cout<<" [unavailable]";
+        if((t.event==14 || t.event==15) && t.status==0)
+            std::cout<<" PCIe-Gen"<<t.x<<" x"<<t.y;
+        if(t.event>=10 && t.event<=15 && t.status!=0) std::cout<<" [unavailable]";
         std::cout<<'\n'<<std::flush;
     }
     if(input->bad()) {std::cerr<<"Input read failure\n";return 2;}
