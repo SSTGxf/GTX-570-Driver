@@ -114,7 +114,14 @@ jobs:
           # Parse the script and execute read-only inventory on CI (no GTX 570 expected).
           & out/Collect-GF110Baseline.ps1 -OutputPath out/baseline-ci.json
           if (!(Test-Path out/baseline-ci.json)) { throw 'Baseline report missing' }
-          Get-FileHash "$pkg\Ferrox.sys","$pkg\Ferrox.cat","$pkg\Ferrox.inf","out\Ferrox.cer","out\ferrox-monitor.exe","out\FerroxLabBind.exe","out\BRINGUP.md","out\SIGNING.md","out\commit.txt" | ForEach-Object {
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /target:winexe /platform:x64 /warnaserror+ /optimize+ "/out:$pwd\out\FerroxControlCenter.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "$pwd\control-center\Program.cs"
+          if ($LASTEXITCODE) { throw 'Panel compile failed' }
+          foreach ($check in '--self-test','--ui-test') {
+            $panel = Start-Process -FilePath "$pwd\out\FerroxControlCenter.exe" -ArgumentList $check -Wait -PassThru
+            if ($panel.ExitCode) { throw "Panel check failed: $check" }
+          }
+          Get-FileHash "out\FerroxControlCenter.exe","$pkg\Ferrox.sys","$pkg\Ferrox.cat","$pkg\Ferrox.inf","out\Ferrox.cer","out\ferrox-monitor.exe","out\FerroxLabBind.exe","out\BRINGUP.md","out\SIGNING.md","out\commit.txt" | ForEach-Object {
             "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
           } | Tee-Object -FilePath out/hashes.txt
       - name: Build standalone diagnostic setup
@@ -122,7 +129,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          $names = @('package/Ferrox.inf','package/Ferrox.sys','package/Ferrox.cat','Ferrox.cer','ferrox-monitor.exe','FerroxLabBind.exe','BRINGUP.md','SIGNING.md','commit.txt','hashes.txt')
+          $names = @('package/Ferrox.inf','package/Ferrox.sys','package/Ferrox.cat','Ferrox.cer','ferrox-monitor.exe','FerroxLabBind.exe','BRINGUP.md','SIGNING.md','commit.txt','FerroxControlCenter.exe','hashes.txt')
           $resources = @($names | ForEach-Object { "/resource:out/$_,payload/$_" })
           & $csc /nologo /target:winexe /platform:x64 /warnaserror+ /optimize+ /out:out/FerroxSetup.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll @resources "$pwd\installer\Setup.cs"
           if ($LASTEXITCODE) { throw 'Installer compile failed' }

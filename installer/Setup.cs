@@ -12,7 +12,7 @@ using System.Text;
 internal static class Setup {
     private static readonly string[] Names = {
         "package/Ferrox.inf", "package/Ferrox.sys", "package/Ferrox.cat",
-        "Ferrox.cer", "ferrox-monitor.exe", "FerroxLabBind.exe", "BRINGUP.md", "SIGNING.md", "commit.txt", "hashes.txt"
+        "Ferrox.cer", "ferrox-monitor.exe", "FerroxLabBind.exe", "BRINGUP.md", "SIGNING.md", "commit.txt", "FerroxControlCenter.exe", "hashes.txt"
     };
     private static Assembly Self { get { return Assembly.GetExecutingAssembly(); } }
     private static Stream Open(string name) {
@@ -63,6 +63,36 @@ internal static class Setup {
             try { Directory.Delete(root,true); } catch { }
             throw;
         }
+    }
+    private static void InstallPanel(string folder) {
+        string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Ferrox","Panel");
+        Directory.CreateDirectory(root);
+        string source = Path.Combine(folder,"FerroxControlCenter.exe");
+        string version;
+        using(var input = File.OpenRead(source)) version = Digest(input);
+        string target = Path.Combine(root,"FerroxPanel-"+version+".exe");
+        if(!File.Exists(target)) {
+            string temp = target+"."+Guid.NewGuid().ToString("N");
+            try {
+                File.Copy(source,temp);
+                using(var input = File.OpenRead(temp))
+                    if(Digest(input)!=version) throw new IOException("Panel copy failed verification.");
+                File.Move(temp,target);
+            } finally { File.Delete(temp); }
+        }
+        using(var input = File.OpenRead(target))
+            if(Digest(input)!=version) throw new IOException("Installed Panel failed verification.");
+        string menu = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell",true));
+        dynamic shortcut = shell.CreateShortcut(Path.Combine(menu,"Ferrox Panel.lnk"));
+        shortcut.TargetPath = target;
+        shortcut.WorkingDirectory = root;
+        shortcut.Save();
+        using(var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true)) {
+            if(run!=null && run.GetValue("FerroxPanel")!=null)
+                run.SetValue("FerroxPanel","\""+target+"\" --background");
+        }
+        Log(folder,"Panel installed: "+target);
     }
     private static bool ExactCertInStore(StoreName name, StoreLocation location, X509Certificate2 cert) {
         using (var store = new X509Store(name, location)) {
@@ -191,11 +221,11 @@ internal static class Setup {
         if (args.Length != 0) return 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        var form = new Form { Text = "Ferrox v0.5.7 | Diagnostic Setup", ClientSize = new Size(530,505),
+        var form = new Form { Text = "Ferrox Panel v0.5.8-RC | Diagnostic driver 0.5.7", ClientSize = new Size(530,505),
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
         var title = new Label { Text = "FERROX", Font = new Font("Segoe UI",23,FontStyle.Bold), AutoSize = true, Location = new Point(22,16) };
         var description = new Label { Location = new Point(25,70), Size = new Size(480,115), Font = new Font("Segoe UI",10),
-            Text = "Install the diagnostic package and monitor utility into your local application folder.\r\n\r\nThis is NOT a working display driver. Driver start intentionally fails. Lab-only binding requires explicit confirmation and a driver backup, then attempts verified restoration. Setup never imports certificates, changes boot security or restarts Windows." };
+            Text = "Install Ferrox Panel and the diagnostic tools into your local application folder.\r\n\r\nThis is NOT a working display driver. Driver start intentionally fails. Lab-only binding requires explicit confirmation and a driver backup, then attempts verified restoration. Setup never imports certificates, changes boot security or restarts Windows." };
         var install = new Button { Text = "Install package", Location = new Point(25,195), Size = new Size(145,37) };
         var stage = new Button { Text = "Stage driver (lab only)", Location = new Point(180,195), Size = new Size(170,37), Enabled = false };
         var open = new Button { Text = "Open folder", Location = new Point(360,195), Size = new Size(140,37), Enabled = false };
@@ -207,9 +237,11 @@ internal static class Setup {
         string folder = null;
         install.Click += delegate {
             try {
-                folder = Extract(); install.Enabled = false; stage.Enabled = true; open.Enabled = true; trust.Enabled = true; inspect.Enabled = true; bind.Enabled = false;
+                folder = Extract();
+                InstallPanel(folder);
+                install.Enabled = false; stage.Enabled = true; open.Enabled = true; trust.Enabled = true; inspect.Enabled = true; bind.Enabled = false;
                 Log(folder,"Package extracted and verified");
-                status.Text = "Package installed locally. No driver has been bound.";
+                status.Text = "Ferrox Panel installed in Start. Diagnostic package extracted locally.";
             } catch(Exception e) { MessageBox.Show(form,e.Message,"Setup failed",MessageBoxButtons.OK,MessageBoxIcon.Error); }
         };
         open.Click += delegate { try { Process.Start("explorer.exe", "\"" + folder + "\""); } catch(Exception e) { MessageBox.Show(form,e.Message); } };

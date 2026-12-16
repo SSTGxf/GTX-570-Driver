@@ -4,6 +4,10 @@ Built for forgotten silicon.
 
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
 
+## v0.5.8-RC — Ferrox Panel and updater
+
+[Panel setup and release signing](control-center/README.md) covers the Windows hardware inventory, signed release downloads, background checks and post-install verification. The bundled driver is the v0.5.7 diagnostic. Start the Panel from the Windows Start menu after installing the local package.
+
 ## Windows diagnostic installer
 The [WDK workflow](https://github.com/SSTGxf/GTX-570-Driver/actions/workflows/wdk.yml) builds a standalone `FerroxSetup.exe` artifact (`FerroxSetup-x64`) after driver packaging and an extraction self-test. It installs the diagnostic files locally and offers explicit lab-only driver-store staging. A separate explicit lab-only installation action attempts binding to one present matching GTX 570, requires an AMD primary display, exports the original OEM driver, and uses Windows device-specific installation. It checks machine certificate trust before staging and enables binding only after staging succeeds. It never imports trust, changes boot security or reboots. See [signing and 0x800B0109](docs/SIGNING.md). Follow [BRINGUP](docs/BRINGUP.md) before any binding. The setup EXE itself is unsigned; the embedded SYS/catalog are CI test-signed, not production signed.
 

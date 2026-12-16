@@ -1,4 +1,4 @@
-name: Ferrox Control Center preview
+name: Ferrox Panel v0.5.8-RC
 on:
   push:
     paths:
@@ -12,11 +12,11 @@ on:
 permissions:
   contents: read
 jobs:
-  preview:
+  panel:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - name: Build Windows UI prototype
+      - name: Build and test Windows Panel
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
