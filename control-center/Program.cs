@@ -15,8 +15,8 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("0.5.8.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.5.8-RC")]
+[assembly: System.Reflection.AssemblyVersion("0.5.8.2")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.5.8-RC.2")]
 
 namespace Ferrox.ControlCenter {
     internal sealed class Adapter {
@@ -129,6 +129,7 @@ namespace Ferrox.ControlCenter {
     }
 
     internal static class Updates {
+        public const string CurrentTag="v0.5.8-RC.2";
         public const string Repo="https://github.com/SSTGxf/GTX-570-Driver";
         public static readonly string[] Channels={"Stable","Beta","Developer","Laboratory"};
         public static Version Rank(string tag,string channel) {
@@ -183,7 +184,7 @@ namespace Ferrox.ControlCenter {
         public static void Validate(Manifest m,string tag,string channel,Adapter gpu,int build) {
             Version version;
             if(m==null || m.Tag!=tag || m.Channel!=channel || Rank(tag,channel)==null ||
-                Rank(tag,channel)<=Rank("v0.5.8-RC","Developer") ||
+                Rank(tag,channel)<=Rank(Updates.CurrentTag,"Developer") ||
                 !Version.TryParse(m.Driver,out version) || version.Revision<0 ||
                 !Regex.IsMatch(m.Sha256??"", @"\A[a-fA-F0-9]{64}\z") || m.Size<=0 || m.Size>536870912 ||
                 build<Math.Max(m.MinBuild,19041) || !Environment.Is64BitOperatingSystem ||
@@ -246,45 +247,115 @@ namespace Ferrox.ControlCenter {
             Text=Color.FromArgb(242,242,246), Muted=Color.FromArgb(158,163,176), Red=Color.FromArgb(184,51,62), Green=Color.FromArgb(104,199,153);
         public static Font Font(float n,FontStyle style=FontStyle.Regular) {return new Font("Segoe UI",n,style);}
     }
+    internal sealed class Board : Control {
+        public Board() { DoubleBuffered=true; AccessibleName="GTX 570 reference illustration"; }
+        protected override void OnPaint(PaintEventArgs e) {
+            var g=e.Graphics;
+            g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            float scale=Math.Min(Width/680f,Height/290f);
+            g.TranslateTransform((Width-scale*680)/2,(Height-scale*290)/2);
+            g.ScaleTransform(scale,scale);
+            g.FillRectangle(Brushes.Silver,12,30,20,238);
+            g.FillRectangle(Brushes.Gray,4,42,36,8);
+            g.FillRectangle(Brushes.Gray,4,214,36,8);
+            g.FillRectangle(Brushes.DarkGoldenrod,114,230,260,28);
+            for(int x=117;x<370;x+=6) g.DrawLine(Pens.Gold,x,242,x,256);
+            using(var shroud=new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(32,26,620,218),
+                Color.FromArgb(74,76,82),Color.FromArgb(12,13,15),90f)) {
+                g.FillRectangle(shroud,32,26,620,218);
+                g.DrawRectangle(Pens.DimGray,32,26,620,218);
+            }
+            g.FillRectangle(Brushes.Black,42,42,600,183);
+            using(var red=new SolidBrush(Color.FromArgb(138,29,44))) {
+                g.FillPolygon(red,new[]{new Point(42,56),new Point(462,56),new Point(353,214),new Point(42,214)});
+                g.FillPolygon(Brushes.Black,new[]{new Point(42,62),new Point(430,62),new Point(343,202),new Point(42,202)});
+                for(int i=0;i<6;i++) g.FillRectangle(red,55,178+i*5,275-i*18,2);
+            }
+            using(var logo=new Font("Segoe UI",34,FontStyle.Bold,GraphicsUnit.Pixel))
+            using(var model=new Font("Segoe UI",43,FontStyle.Bold,GraphicsUnit.Pixel)) {
+                g.DrawString("GEFORCE",logo,Brushes.Silver,62,72);
+                g.DrawString("GTX 570",model,Brushes.White,60,110);
+            }
+            g.FillEllipse(Brushes.DimGray,431,34,201,201);
+            g.FillEllipse(Brushes.Black,435,38,193,193);
+            g.TranslateTransform(531,134);
+            for(int i=0;i<34;i++) {
+                g.FillPolygon(Brushes.DarkSlateGray,new[]{new Point(0,-38),new Point(20,-89),new Point(32,-83),new Point(6,-36)});
+                g.DrawLine(Pens.Gray,0,-38,20,-89);
+                g.RotateTransform(360f/34);
+            }
+            g.FillEllipse(Brushes.Black,-40,-40,80,80);
+            g.DrawEllipse(Pens.Gray,-39,-39,78,78);
+            g.DrawEllipse(Pens.DimGray,-30,-30,60,60);
+        }
+    }
+
     internal sealed class MainWindow : Form {
         readonly Dictionary<string,Button> navigation=new Dictionary<string,Button>();
-        readonly Panel body;
-        readonly Label headerStatus;
+        readonly Panel body=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
+        readonly Timer timer=new Timer{Interval=21600000};
+        readonly Label channelLabel;
         Preferences settings;
-        string page, status="Ready", hardware="Reading Windows adapter status...";
+        string page, feedback="", status="Ready", hardware="Reading Windows adapter status...";
         Release latest;
+        Adapter adapter;
         bool busy;
-        readonly Timer timer=new Timer { Interval=21600000 };
+        int width;
+        const int Gap=16;
+
+        static Label Caption(Control parent,string value,int x,int y,int w,int h,int size=14,bool bold=false,Color? color=null) {
+            var label=new Label{Text=value,Bounds=new Rectangle(x,y,w,h),ForeColor=color??Theme.Text,
+                BackColor=Color.Transparent,UseMnemonic=false,AutoEllipsis=true,
+                Font=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel)};
+            parent.Controls.Add(label);
+            return label;
+        }
+        static Button ButtonFor(Control parent,string text,int x,int y,int w,Action action,bool primary=false) {
+            var b=new Button{Bounds=new Rectangle(x,y,w,40),Text=text,Cursor=Cursors.Hand,
+                Font=new Font("Segoe UI",13,FontStyle.Bold,GraphicsUnit.Pixel),FlatStyle=FlatStyle.Flat,
+                BackColor=primary?Theme.Red:Color.FromArgb(42,44,52),ForeColor=Theme.Text};
+            b.FlatAppearance.BorderColor=primary?Theme.Red:Color.FromArgb(65,68,79);
+            b.Click+=delegate {try {action();} catch(Exception e) {MessageBox.Show(e.Message,"Ferrox");}};
+            parent.Controls.Add(b);
+            return b;
+        }
         public MainWindow() {
-            Text="Ferrox Control Center | v0.5.8-RC";ClientSize=new Size(1180,760);MinimumSize=new Size(1080,700);
-            StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;ForeColor=Theme.Text;Font=Theme.Font(10);
-            AutoScaleMode=AutoScaleMode.Dpi;
-            var shell=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty,Padding=Padding.Empty};
-            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,222));shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            Controls.Add(shell);
-            var side=new TableLayoutPanel {Dock=DockStyle.Fill,BackColor=Theme.Sidebar,ColumnCount=1,RowCount=3,Margin=Padding.Empty,Padding=new Padding(16,24,16,16)};
-            side.RowStyles.Add(new RowStyle(SizeType.Absolute,92));side.RowStyles.Add(new RowStyle(SizeType.Percent,100));side.RowStyles.Add(new RowStyle(SizeType.Absolute,82));
-            shell.Controls.Add(side,0,0);
-            var brand=new Panel {Dock=DockStyle.Fill};
-            var mark=LabelText("FERROX",26,Theme.Text,true);mark.Location=new Point(4,2);brand.Controls.Add(mark);
-            var sub=LabelText("CONTROL CENTER",9,Theme.Muted,true);sub.Location=new Point(6,43);brand.Controls.Add(sub);side.Controls.Add(brand,0,0);
-            var nav=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true};
-            foreach(string name in new[]{"Overview","Drivers","Hardware","Recovery","History","Settings"}) {
-                var b=MakeButton(name,false);b.Width=184;b.Height=45;b.TextAlign=ContentAlignment.MiddleLeft;b.Padding=new Padding(13,0,0,0);b.Margin=new Padding(0,0,0,5);
-                string selected=name;b.Click+=delegate{ShowPage(selected);};navigation.Add(name,b);nav.Controls.Add(b);
-            }
-            side.Controls.Add(nav,0,1);
-            var foot=new Panel {Dock=DockStyle.Fill};var tag=LabelText("v0.5.8-RC",10,Theme.Green,true);tag.Location=new Point(4,8);foot.Controls.Add(tag);
-            var desc=LabelText("GTX 570 / GF110",9,Theme.Muted);desc.Location=new Point(4,35);foot.Controls.Add(desc);side.Controls.Add(foot,0,2);
-            var main=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty,Padding=new Padding(26,20,26,18)};
-            main.RowStyles.Add(new RowStyle(SizeType.Absolute,48));main.RowStyles.Add(new RowStyle(SizeType.Percent,100));shell.Controls.Add(main,1,0);
-            var header=new Panel{Dock=DockStyle.Fill};var context=LabelText("SYSTEM  /  GTX 570",10,Theme.Muted,true);context.Location=new Point(0,8);header.Controls.Add(context);
-            headerStatus=LabelText("",10,Theme.Green,true);headerStatus.Dock=DockStyle.Right;headerStatus.TextAlign=ContentAlignment.TopRight;headerStatus.Padding=new Padding(0,8,0,0);header.Controls.Add(headerStatus);main.Controls.Add(header,0,0);
-            body=new Panel{Dock=DockStyle.Fill,AutoScroll=true,BackColor=Theme.Bg,Margin=Padding.Empty};main.Controls.Add(body,0,1);
+            Text="Ferrox Control Center  |  v0.5.8-RC.2";
+            StartPosition=FormStartPosition.CenterScreen;
+            MinimumSize=new Size(920,630);
+            ClientSize=new Size(1180,760);
+            BackColor=Theme.Bg;
+            ForeColor=Theme.Text;
+            Font=Theme.Font(10);
             settings=Storage.Read<Preferences>("settings.json");
+            var side=new Panel{Dock=DockStyle.Left,Width=208,BackColor=Theme.Sidebar};
+            Controls.Add(body);
+            Controls.Add(side);
+            Caption(side,"FERROX",22,24,174,44,31,true);
+            Caption(side,"CONTROL CENTER",24,69,170,22,12,true,Theme.Muted);
+            string[] names={"Overview","Drivers","Hardware","Recovery","History","Settings"};
+            string[] glyphs={"\uE80F","\uE896","\uE7F4","\uE72C","\uE81C","\uE713"};
+            for(int i=0;i<names.Length;i++) {
+                string name=names[i];
+                var b=ButtonFor(side,name,12,118+i*51,184,delegate {ShowPage(name);});
+                b.TextAlign=ContentAlignment.MiddleLeft;
+                b.Padding=new Padding(41,0,0,0);
+                b.FlatAppearance.BorderSize=0;
+                var icon=Caption(b,glyphs[i],13,11,24,22);
+                icon.Font=new Font("Segoe MDL2 Assets",16,GraphicsUnit.Pixel);
+                icon.Click+=delegate {ShowPage(name);};
+                navigation.Add(name,b);
+            }
+            var foot=new Panel{Dock=DockStyle.Bottom,Height=86};
+            side.Controls.Add(foot);
+            Caption(foot,"PANEL  /  RC.2",24,11,170,22,12,true);
+            channelLabel=Caption(foot,"",24,36,170,25,13,false,Theme.Muted);
             ShowPage("Overview");
-            Shown+=delegate { Run(false,true); timer.Start(); };
-            timer.Tick+=delegate { Run(false,true); };
+            body.SizeChanged+=delegate {
+                if(!IsDisposed && WindowState!=FormWindowState.Minimized && Math.Abs(body.Width-72-width)>1) ShowPage(page);
+            };
+            Shown+=delegate {Run(false,true);timer.Start();};
+            timer.Tick+=delegate {Run(false,true);};
             FormClosing+=delegate(object sender,FormClosingEventArgs e) {
                 if(busy && e.CloseReason==CloseReason.UserClosing) {
                     e.Cancel=true;
@@ -293,84 +364,115 @@ namespace Ferrox.ControlCenter {
             };
             FormClosed+=delegate {timer.Dispose();};
         }
-        private static Label LabelText(string text,float size,Color color,bool bold=false) {
-            return new Label{Text=text,AutoSize=true,ForeColor=color,Font=Theme.Font(size,bold?FontStyle.Bold:FontStyle.Regular),BackColor=Color.Transparent};
+        Panel Card(int x,int y,int w,int h) {
+            var panel=new Panel{Bounds=new Rectangle(x+28,y,w,h),BackColor=Theme.Panel};
+            panel.Paint+=delegate(object sender,PaintEventArgs e) {
+                using(var border=new Pen(Theme.Border)) e.Graphics.DrawRectangle(border,0,0,w-1,h-1);
+            };
+            body.Controls.Add(panel);
+            return panel;
         }
-        private static Button MakeButton(string text,bool accent) {
-            var b=new Button{Text=text,FlatStyle=FlatStyle.Flat,BackColor=accent?Theme.Red:Theme.Panel,ForeColor=Theme.Text,Font=Theme.Font(10,FontStyle.Bold),Cursor=Cursors.Hand,Height=40,Width=180,UseVisualStyleBackColor=false};
-            b.FlatAppearance.BorderColor=accent?Theme.Red:Theme.Border;b.FlatAppearance.MouseOverBackColor=accent?Color.FromArgb(210,62,73):Color.FromArgb(43,45,52);return b;
+        void Command(Control parent,string text,int x,int y,int w,Action action,bool primary=false) {
+            ButtonFor(parent,text,x,y,w,action,primary).Enabled=!busy;
         }
-        
-        FlowLayoutPanel stack;
-        void Note(string value,bool title=false) {
-            var label=LabelText(value,title?16:10,title?Theme.Text:Theme.Muted,title);
-            label.MaximumSize=new Size(Math.Max(450,body.Width-52),0);
-            label.Margin=new Padding(4,8,5,12);
-            stack.Controls.Add(label);
+        void Stat(int index,string title,string value,Color? ink=null) {
+            int w=(width-3*Gap)/4;
+            var card=Card(index*(w+Gap),333,index==3?width-3*(w+Gap):w,98);
+            Caption(card,title,16,17,card.Width-26,20,12,true,Theme.Muted);
+            Caption(card,value,15,44,card.Width-22,38,w<185?16:20,true,ink);
         }
-        void Command(string caption,Action handler,bool accent=false) {
-            var button=MakeButton(caption,accent);
-            button.Width=275;
-            button.Enabled=!busy;
-            button.Click+=delegate {try { handler(); } catch(Exception e) { MessageBox.Show(e.Message,"Ferrox"); }};
-            stack.Controls.Add(button);
+        void Tile(int x,int y,int w,string title,string description,string action,Action click,bool primary=false) {
+            var card=Card(x,y,w,178);
+            Caption(card,title,20,16,w-36,30,18,true);
+            Caption(card,description,20,52,w-38,57,14,false,Theme.Muted);
+            Command(card,action,20,117,Math.Min(w-40,232),click,primary);
         }
-        public void ShowPage(string name) {
-            page=name;
-            foreach(var item in navigation) item.Value.BackColor=item.Key==page?Theme.Red:Theme.Sidebar;
-            if(stack!=null) stack.Dispose();
-            stack=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true};
-            body.Controls.Add(stack);
-            headerStatus.Text=busy?"WORKING":settings.Channel.ToUpperInvariant();
-            Note(page,true);
-            Note(status);
-            if(page=="Overview" || page=="Hardware") {
-                Note("GTX 570   /   Windows device status",true);
-                Note(hardware);
-                Command("Refresh hardware",delegate {Run(false,false);});
-                Command("Driver updates",delegate { ShowPage("Drivers"); },true);
-                Note("The Panel reports the Windows driver independently of the installed Panel version. Diagnostic packages restore the original driver after testing.");
-            } else if(page=="Drivers") {
-                Note("Panel 0.5.8-RC   /   "+settings.Channel,true);
-                Command("Check for updates",delegate {Run(false,true);},true);
-                if(latest!=null) {
-                    if(Updates.Rank(latest.tag_name,settings.Channel)>Updates.Rank("v0.5.8-RC","Developer"))
-                        Command("Verify and open setup",delegate {
-                            if(MessageBox.Show("Open "+latest.tag_name+" setup? Diagnostic binding requires separate confirmation and may interrupt the GTX 570.","Ferrox",MessageBoxButtons.YesNo)==DialogResult.Yes)
-                                Run(true,true);
-                        });
-                    Note(latest.tag_name+" release notes",true);
-                    Note(latest.body??"No release notes supplied.");
+        string Health {
+            get {return adapter==null?"Unavailable":adapter.Problem==0?"Started":adapter.Problem==14?"Restart required":"Code "+adapter.Problem;}
+        }
+        void Overview() {
+            var hero=Card(0,104,width,213);
+            int split=width*54/100;
+            bool evga=adapter!=null && adapter.Id.ToUpperInvariant().Contains("SUBSYS_15723842");
+            Caption(hero,"GRAPHICS ADAPTER   /   GF110",22,21,split,22,12,true,Theme.Muted);
+            Caption(hero,adapter==null?"GTX 570":evga?"EVGA GTX 570 SC":"GeForce GTX 570",20,49,split,45,27,true);
+            Caption(hero,adapter==null?hardware:adapter.Name,22,98,split-20,42,14,false,Theme.Muted);
+            Command(hero,"View hardware",22,149,154,delegate {ShowPage("Hardware");});
+            hero.Controls.Add(new Board{Bounds=new Rectangle(split,12,width-split-22,181)});
+            Stat(0,"DEVICE STATUS",Health,adapter!=null && adapter.Problem==0?Theme.Green:Theme.Muted);
+            Stat(1,"PROVIDER",adapter==null?"—":adapter.Provider);
+            Stat(2,"DRIVER",adapter==null?"—":adapter.Driver);
+            Stat(3,"ACTIVE INF",adapter==null?"—":adapter.Inf);
+            int half=(width-Gap)/2;
+            Tile(0,447,half,"Driver updates",status,"Open update center",delegate {ShowPage("Drivers");},true);
+            Tile(half+Gap,447,width-half-Gap,"Recovery","Verify the active driver after a restart or find your original driver backup.","Open recovery",delegate {ShowPage("Recovery");});
+        }
+        void Recovery() {
+            int half=(width-Gap)/2;
+            var card=Card(0,104,width,147);
+            Caption(card,"DEVICE HEALTH",20,17,width-44,22,12,true,Theme.Muted);
+            Caption(card,Health,20,46,width-275,42,24,true,adapter!=null && adapter.Problem==0?Theme.Green:Theme.Text);
+            Caption(card,adapter==null?hardware:adapter.Provider+"   /   "+adapter.Driver+"   /   "+adapter.Inf,20,95,width-42,38);
+            Command(card,"Verify after restart",width-215,44,192,delegate {Run(false,false);},true);
+            Tile(0,267,half,"Driver backup","Find binding-record.txt and original-driver-backup inside the matching Diagnostic folder.","Open backups and logs",OpenLogs);
+            Tile(half+Gap,267,width-half-Gap,"Device Manager","Review the GTX 570 provider and device status before restoring the previous driver.","Open Device Manager",delegate {Process.Start(Path.Combine(Environment.SystemDirectory,"mmc.exe"),"devmgmt.msc");});
+            Tile(0,461,half,"Restart options","Windows Code 14 means the driver change is waiting for a restart.","Windows restart options",delegate {Process.Start("ms-settings:windowsupdate-restartoptions");});
+            Tile(half+Gap,461,width-half-Gap,"Restore a driver","Follow the Ferrox lab procedure if Setup could not verify the original driver.","Recovery guide",delegate {Process.Start(Updates.Repo+"/blob/main/docs/BRINGUP.md");});
+        }
+        static void OpenLogs() { Process.Start(Directory.GetParent(Storage.Root).FullName); }
+        void Drivers() {
+            var card=Card(0,104,width,197);
+            Caption(card,"UPDATE CHANNEL    /    "+settings.Channel.ToUpperInvariant(),20,20,width-40,22,12,true,Theme.Muted);
+            Caption(card,latest==null?"Ferrox Panel 0.5.8-RC.2":latest.tag_name,20,50,width-40,40,24,true);
+            Caption(card,status,20,92,width-40,40,14,false,Theme.Muted);
+            Command(card,"Check for updates",20,138,180,delegate {Run(false,true);},true);
+            if(latest!=null && Updates.Rank(latest.tag_name,settings.Channel)>Updates.Rank(Updates.CurrentTag,"Developer"))
+                Command(card,"Verify and open setup",212,138,205,delegate {
+                    if(MessageBox.Show("Open "+latest.tag_name+" setup? Diagnostic binding requires separate confirmation.","Ferrox",MessageBoxButtons.YesNo)==DialogResult.Yes) Run(true,true);
+                });
+            Command(card,"GitHub Releases",width-185,138,165,delegate {Process.Start(Updates.Repo+"/releases");});
+            var notes=Card(0,317,width,278);
+            Caption(notes,"Release notes",20,18,width-40,32,19,true);
+            ReadOnlyText(notes,latest==null?"Choose Developer in Settings for RC updates. Signed releases appear here when available.":latest.body??"No release notes supplied.");
+        }
+        static void ReadOnlyText(Panel card,string value) {
+            card.Controls.Add(new TextBox{Text=value,Multiline=true,ReadOnly=true,BorderStyle=BorderStyle.None,
+                Bounds=new Rectangle(20,58,card.Width-40,card.Height-74),ForeColor=Theme.Muted,
+                BackColor=Theme.Panel,ScrollBars=ScrollBars.Vertical});
+        }
+        void Hardware() {
+            var card=Card(0,104,width,403);
+            Caption(card,"Windows adapter details",20,20,width-40,32,19,true);
+            if(adapter!=null) {
+                string[] labels={"Device","Provider","Driver version","Published INF","Device status","PCI instance"};
+                string[] values={adapter.Name,adapter.Provider,adapter.Driver,adapter.Inf,Health,adapter.Id};
+                for(int i=0;i<labels.Length;i++) {
+                    Caption(card,labels[i],20,74+i*43,163,29,14,false,Theme.Muted);
+                    Caption(card,values[i],185,74+i*43,width-203,42,14,true);
                 }
-                Command("View GitHub Releases",delegate {Process.Start(Updates.Repo+"/releases");});
-            } else if(page=="Recovery") {
-                Note(hardware);
-                Command("Verify after restart",delegate {Run(false,false);},true);
-                Command("Open Windows restart options",delegate {Process.Start("ms-settings:windowsupdate-restartoptions");});
-                Command("Open Device Manager",delegate {Process.Start(Path.Combine(Environment.SystemDirectory,"mmc.exe"),"devmgmt.msc");});
-                Command("Open backups and logs",delegate {Process.Start(Directory.GetParent(Storage.Root).FullName);});
-                Note("Setup backs up the original OEM driver before a diagnostic bind and attempts restoration. Check binding-record.txt and original-driver-backup in the matching Diagnostic folder. For manual recovery use the repository guide.");
-                Command("Recovery guide",delegate {Process.Start(Updates.Repo+"/blob/main/docs/BRINGUP.md");});
-            } else if(page=="History") {
-                var path=Storage.FilePath("history.log");
-                Note(File.Exists(path)?String.Join(Environment.NewLine,File.ReadLines(path).Reverse().Take(80)):"No update history.");
-            } else {
-                Note("Release channel",true);
-                var channels=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=275,Enabled=!busy};
-                channels.Items.AddRange(Updates.Channels);
-                channels.SelectedItem=settings.Channel;
-                channels.SelectedIndexChanged+=delegate {
-                    settings.Channel=(string)channels.SelectedItem;
-                    latest=null;
-                    Save();
-                };
-                stack.Controls.Add(channels);
-                Toggle("Automatically download verified updates",settings.Download,delegate(bool value){settings.Download=value;});
-                Toggle("Check every six hours after Windows sign-in",settings.Background,delegate(bool value){settings.Background=value;});
-                Note("Release signing key",true);
-                string cert=Storage.FilePath("release.cer");
-                Note(File.Exists(cert)?new X509Certificate2(cert).Thumbprint:"Awaiting the maintainer's public certificate. Check its fingerprint independently before importing.");
-                Command("Import release certificate",delegate {
+            } else Caption(card,hardware,20,75,width-40,90);
+            Command(card,"Refresh hardware",20,344,185,delegate {Run(false,false);},true);
+        }
+        void Settings() {
+            var card=Card(0,104,width,230);
+            Caption(card,"Update preferences",20,20,width-40,30,19,true);
+            Caption(card,"Release channel",20,70,185,28);
+            var channels=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Bounds=new Rectangle(210,65,212,30),Enabled=!busy};
+            channels.Items.AddRange(Updates.Channels);
+            channels.SelectedItem=settings.Channel;
+            channels.SelectedIndexChanged+=delegate {
+                settings.Channel=(string)channels.SelectedItem;
+                latest=null;
+                Save();
+            };
+            card.Controls.Add(channels);
+            Toggle(card,116,"Automatically download verified updates",settings.Download,delegate(bool value){settings.Download=value;});
+            Toggle(card,162,"Check every six hours after Windows sign-in",settings.Background,delegate(bool value){settings.Background=value;});
+            var keyCard=Card(0,350,width,184);
+            Caption(keyCard,"Release signing key",20,19,width-40,33,19,true);
+            string cert=Storage.FilePath("release.cer");
+            Caption(keyCard,File.Exists(cert)?new X509Certificate2(cert).Thumbprint:"Verify the public certificate fingerprint with the maintainer before importing.",20,61,width-40,50,14,false,Theme.Muted);
+            Command(keyCard,"Import release certificate",20,122,230,delegate {
                     using(var picker=new OpenFileDialog{Filter="Public release key (*.cer)|*.cer"}) {
                         if(picker.ShowDialog()!=DialogResult.OK) return;
                         var key=new X509Certificate2(picker.FileName);
@@ -384,20 +486,47 @@ namespace Ferrox.ControlCenter {
                             ShowPage(page);
                         }
                     }
-                });
-            }
+            });
         }
-        void Toggle(string text,bool value,Action<bool> change) {
-            var box=new CheckBox{Text=text,AutoSize=true,Checked=value,Enabled=!busy,Margin=new Padding(5,14,3,4)};
+        public void ShowPage(string name) {
+            page=name;
+            body.SuspendLayout();
+            body.AutoScrollPosition=Point.Empty;
+            while(body.Controls.Count>0) body.Controls[0].Dispose();
+            width=Math.Max(610,body.Width-72);
+            foreach(var item in navigation) item.Value.BackColor=item.Key==page?Theme.Red:Theme.Sidebar;
+            channelLabel.Text=settings.Channel+" channel";
+            Caption(body,"FERROX    /    GTX 570",30,23,width-185,22,12,true,Theme.Muted);
+            Caption(body,page,27,48,width-185,47,30,true);
+            Caption(body,busy?"WORKING":settings.Channel.ToUpperInvariant(),width-172,24,199,24,12,true,Theme.Muted).TextAlign=ContentAlignment.TopRight;
+            if(page=="Overview") Overview();
+            else if(page=="Recovery") Recovery();
+            else if(page=="Drivers") Drivers();
+            else if(page=="Hardware") Hardware();
+            else if(page=="Settings") Settings();
+            else {
+                var history=Card(0,104,width,Math.Max(355,body.Height-145));
+                Caption(history,"Update activity",20,18,width-40,32,19,true);
+                var path=Storage.FilePath("history.log");
+                ReadOnlyText(history,File.Exists(path)?String.Join(Environment.NewLine,File.ReadLines(path).Reverse().Take(100)):"No update history.");
+            }
+            if(page!="Drivers" && page!="Overview" && page!="History" && feedback.Length>0) {
+                int bottom=body.Controls.Cast<Control>().Max(c=>c.Bottom);
+                Caption(body,feedback,30,bottom+14,width,54,14,false,Theme.Muted);
+            }
+            body.ResumeLayout(true);
+        }
+        void Toggle(Panel card,int y,string text,bool value,Action<bool> change) {
+            var box=new CheckBox{Text=text,AutoSize=true,Checked=value,Enabled=!busy,Location=new Point(20,y)};
             box.CheckedChanged+=delegate {change(box.Checked);Save();};
-            stack.Controls.Add(box);
+            card.Controls.Add(box);
         }
         void Save() {
             try {
                 Storage.Write("settings.json",settings);
                 Program.ConfigureWorker(settings.Background);
-                status="Settings saved. Background checks use the current Windows account.";
-            } catch(Exception e) {status=e.Message;}
+                feedback="Settings saved. Background checks use the current Windows account.";status="Ready to check "+settings.Channel+".";
+            } catch(Exception e) {feedback=e.Message;}
             ShowPage(page);
         }
         async void Run(bool install,bool check) {
@@ -405,24 +534,29 @@ namespace Ferrox.ControlCenter {
             busy=true;
             var selected=latest;
             if(check && !install) latest=null;
+            feedback="";
             status=install?"Verifying update and waiting for Setup...":"Refreshing...";
             ShowPage(page);
             try {
                 await Task.Run(delegate {
                     using(var guard=File.Open(Storage.FilePath("update.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)) {
+                        adapter=null;
                         hardware="Hardware unavailable";
                         var gpu=Adapter.Read();
+                        adapter=gpu;
                         hardware=gpu.ToString();
                         status=Storage.Reconcile(gpu);
-                        if(status.Length>0 || !check) return;
+                        if(status.Length>0) return;
+                        if(!check) {status="Windows device status refreshed.";return;}
                         latest=install?selected:Updates.Latest(settings.Channel);
                         status=Program.ProcessRelease(latest,settings,gpu,install);
-                        if(install) hardware=Adapter.Read().ToString();
+                        if(install) {adapter=Adapter.Read();hardware=adapter.ToString();}
                     }
                 });
             } catch(Exception e) { status=e.Message; }
             finally {
                 busy=false;
+                if(!check || install || adapter==null || File.Exists(Storage.FilePath("pending.json"))) feedback=status;
                 try {if(status.Length>0) Storage.Log(status);} catch(IOException) {}
                 ShowPage(page);
             }
@@ -457,7 +591,7 @@ namespace Ferrox.ControlCenter {
         }
         public static string ProcessRelease(Release release,Preferences prefs,Adapter gpu,bool install) {
             if(release==null) return "No packaged releases found on "+prefs.Channel+".";
-            if(Updates.Rank(release.tag_name,prefs.Channel)<=Updates.Rank("v0.5.8-RC","Developer"))
+            if(Updates.Rank(release.tag_name,prefs.Channel)<=Updates.Rank(Updates.CurrentTag,"Developer"))
                 return "No newer Panel release on "+prefs.Channel+".";
             if(!install && !prefs.Download) return "Available: "+release.tag_name;
             var manifest=Updates.GetManifest(release,prefs.Channel,gpu);
@@ -494,6 +628,7 @@ namespace Ferrox.ControlCenter {
             }
             Storage.Write("settings.json",new Preferences{Channel="Developer"});
             Require(Storage.Read<Preferences>("settings.json").Channel=="Developer");
+            Require(Updates.Rank(Updates.CurrentTag,"Developer")>Updates.Rank("v0.5.8-RC","Developer"));
             Require(Adapter.Supported(@"PCI\VEN_10DE&DEV_1081&SUBSYS_12345678&REV_A1"));
             Require(!Adapter.Supported(@"PCI\VEN_1002&DEV_1081&"));
             Require(Updates.Rank("v0.5.8","Stable")>Updates.Rank("v0.5.8-rc","Developer"));

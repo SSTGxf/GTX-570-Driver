@@ -136,6 +136,21 @@ jobs:
           $p = Start-Process -FilePath "$pwd\out\FerroxSetup.exe" -ArgumentList '--self-test' -Wait -PassThru
           if ($p.ExitCode) { throw "Installer extraction self-test failed: $($p.ExitCode)" }
           Get-FileHash out/FerroxSetup.exe | Format-List
+      - name: Retrieve original RC updater for compatibility testing
+        uses: actions/checkout@v4
+        with:
+          ref: 30ae6d963119487bd4e359977cdede4309c3e4d0
+          path: original-rc
+          persist-credentials: false
+          sparse-checkout: control-center
+      - name: Verify original RC accepts signed RC.2 setup from cache
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /main:UpgradeTest /platform:x64 /warnaserror+ /out:UpgradeTest.exe "$pwd\control-center\UpgradeTest.cs" "$pwd\original-rc\control-center\Program.cs"
+          if ($LASTEXITCODE) { throw 'Upgrade test compilation failed' }
+          & .\UpgradeTest.exe "$pwd\out\FerroxSetup.exe"
+          if ($LASTEXITCODE) { throw 'Original RC updater compatibility check failed' }
       - name: Verify trust preflight and actual Windows driver-store staging (no binding)
         shell: pwsh
         run: |

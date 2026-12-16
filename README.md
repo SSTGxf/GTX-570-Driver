@@ -4,7 +4,7 @@ Built for forgotten silicon.
 
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
 
-## v0.5.8-RC — Ferrox Panel and updater
+## v0.5.8-RC.2 — Ferrox Panel and updater
 
 [Panel setup and release signing](control-center/README.md) covers the Windows hardware inventory, signed release downloads, background checks and post-install verification. The bundled driver is the v0.5.7 diagnostic. Start the Panel from the Windows Start menu after installing the local package.
 

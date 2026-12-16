@@ -1,4 +1,4 @@
-name: Ferrox Panel v0.5.8-RC
+name: Ferrox Panel v0.5.8-RC.2
 on:
   push:
     paths:
