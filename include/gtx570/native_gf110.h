@@ -28,6 +28,13 @@ static __inline int fx_native_allowed(unsigned reg)
 {
     switch(reg) {
     case 0xe104u:case 0xe108u:case 0xe280u:case 0xe284u:
+    /* GF110 crystal strap, shared PLLs and GPC/memory clock tree only. */
+    case 0x101000u:
+    case 0x00e800u:case 0x00e804u:case 0x00e820u:case 0x00e824u:
+    case 0x132000u:case 0x132004u:case 0x132020u:case 0x132024u:
+    case 0x137000u:case 0x137004u:case 0x137100u:case 0x137250u:
+    case 0x137120u:case 0x137140u:case 0x137160u:case 0x1371d0u:
+    case 0x137300u:case 0x137310u:case 0x137320u:case 0x137330u:case 0x1373f0u:
     case FX_GF110_PMC_ENABLE:
     case FX_GF110_FBP_COUNT:case FX_GF110_FBP_DISABLED:
     case FX_GF110_FUSE_GATE:case FX_GF110_FUSE_ACCESS:case FX_GF110_TEMP_FUSE:
@@ -68,28 +75,72 @@ static __inline int fx_native_gpio(const FX_NATIVE_IO *io,unsigned line)
     if(field&2u) return -1;
     return (field&4u)?1:0;
 }
-/* The stock GF110 has at most six FB partitions. Amounts are MiB, not
- * bytes and not BAR size. Require two matching complete snapshots. */
+/* Preserve the entire physical layout across samples. Two totals can
+ * agree even when the disabled partition or individual sizes change. */
+typedef struct {
+    unsigned slots,disabled,mib[6],total,active;
+} FX_VRAM_LAYOUT;
+
+static __inline int fx_vram_layout(const FX_NATIVE_IO *io,FX_VRAM_LAYOUT *out)
+{
+    unsigned i;
+    FX_VRAM_LAYOUT layout={0,0,{0},0,0};
+    if(!out || !fx_native_read(io,FX_GF110_FBP_COUNT,&layout.slots) ||
+       !layout.slots || layout.slots>6 ||
+       !fx_native_read(io,FX_GF110_FBP_DISABLED,&layout.disabled)) return 0;
+    for(i=0;i<layout.slots;++i) {
+        unsigned size;
+        if(layout.disabled&(1u<<i)) continue;
+        if(!fx_native_read(io,FX_GF110_FBPA_BASE+i*4096u,&size) ||
+           !size || size>4096u || size%64u) return 0;
+        layout.mib[i]=size;
+        layout.total+=size;
+        ++layout.active;
+    }
+    if(!layout.active) return 0;
+    *out=layout;
+    return 1;
+}
+
+static __inline int fx_vram_stable(const FX_NATIVE_IO *io,FX_VRAM_LAYOUT *out)
+{
+    FX_VRAM_LAYOUT first,second;
+    unsigned i;
+    if(!out || !fx_vram_layout(io,&first) || !fx_vram_layout(io,&second) ||
+       first.slots!=second.slots || first.disabled!=second.disabled) return 0;
+    for(i=0;i<first.slots;++i)
+        if(first.mib[i]!=second.mib[i]) return 0;
+    *out=first;
+    return 1;
+}
+
+static __inline int fx_vram_stock(const FX_VRAM_LAYOUT *layout)
+{
+    unsigned i,active=0;
+    if(!layout || layout->slots>6 || layout->total!=1280 || layout->active!=5) return 0;
+    for(i=0;i<layout->slots;++i) {
+        if(layout->disabled&(1u<<i)) continue;
+        if(layout->mib[i]!=256u) return 0;
+        ++active;
+    }
+    return active==5;
+}
+
 static __inline int fx_native_vram_once(const FX_NATIVE_IO *io,unsigned *mib,unsigned *active)
 {
-    unsigned n,mask,i,total=0,count=0,v;
-    if(!fx_native_read(io,FX_GF110_FBP_COUNT,&n) || !n || n>6 ||
-       !fx_native_read(io,FX_GF110_FBP_DISABLED,&mask)) return 0;
-    for(i=0;i<n;++i) {
-        if(mask&(1u<<i)) continue;
-        if(!fx_native_read(io,FX_GF110_FBPA_BASE+i*4096u,&v) || !v || v>4096u ||
-            (v%64u)) return 0;
-        total+=v;++count;
-    }
-    if(!count) return 0;
-    *mib=total;*active=count;return 1;
+    FX_VRAM_LAYOUT sample;
+    if(!mib || !active || !fx_vram_layout(io,&sample)) return 0;
+    *mib=sample.total;
+    *active=sample.active;
+    return 1;
 }
 static __inline int fx_native_vram(const FX_NATIVE_IO *io,unsigned *mib,unsigned *active)
 {
-    unsigned a,b,c,d;
-    if(!mib || !active || !fx_native_vram_once(io,&a,&b) ||
-       !fx_native_vram_once(io,&c,&d) || a!=c || b!=d) return 0;
-    *mib=a;*active=b;return 1;
+    FX_VRAM_LAYOUT sample;
+    if(!mib || !active || !fx_vram_stable(io,&sample)) return 0;
+    *mib=sample.total;
+    *active=sample.active;
+    return 1;
 }
 /* A temperature reading is available only if firmware left fuse access
  * and sensor setup in the required state. Never enable either ourselves. */

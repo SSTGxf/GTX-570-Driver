@@ -32,7 +32,9 @@ static int ReadNativeRegister(void *context,unsigned reg,unsigned *value)
         &pci,0,sizeof(pci),&bytes);
     if(status!=STATUS_SUCCESS || bytes!=sizeof(pci) ||
        !ferrox_pci_match(pci.VendorID,pci.DeviceID,pci.BaseClass) ||
-       pci.DeviceID!=r->device || pci.SubClass!=0 || (pci.HeaderType&0x7f) ||
+       pci.DeviceID!=r->device || pci.RevisionID!=r->revision ||
+       pci.u.type0.SubVendorID!=r->subsystemVendor ||
+       pci.u.type0.SubSystemID!=r->subsystemDevice || pci.SubClass!=0 || (pci.HeaderType&0x7f) ||
        !(pci.Command&PCI_ENABLE_MEMORY_SPACE) ||
        !(pci.Status&PCI_STATUS_CAPABILITIES_LIST) ||
        pci.u.type0.BaseAddresses[0]!=r->barRaw ||

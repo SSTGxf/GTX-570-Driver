@@ -67,12 +67,24 @@ int main(int argc,char **argv)
                 <<" [enable bits only; readiness unverified]";
         if(t.event==18 && t.status==0)
             std::cout<<" ROM-bytes="<<t.x<<" CRC32=0x"<<std::hex<<std::setw(8)<<t.y<<std::dec;
-        if(t.event>=10 && t.event<=18 && t.status!=0) std::cout<<" [unavailable]";
+        if(t.event==19 && !t.status) {
+            if(t.x) std::cout<<" GPC-kHz="<<t.x;
+            if(t.y) std::cout<<" memory-domain-kHz="<<t.y;
+        }
+        if(t.event==20 && !t.status)
+            std::cout<<" FBP-slots="<<(t.y&255u)<<" disabled-mask=0x"<<std::hex<<t.x
+                     <<std::dec<<" stock-layout="<<((t.y&256u)?"yes":"no");
+        if(t.event==21 && t.x<=8) {
+            constexpr const char *steps[]={"entry","resources","PCI configuration","D0/decode",
+                "BAR0 assignment","bus translation","mapping","BOOT0","identified"};
+            std::cout<<" checkpoint="<<steps[t.x];
+        }
+        if(t.event>=10 && t.event<=20 && t.status!=0) std::cout<<" [unavailable]";
         std::cout<<'\n'<<std::flush;
     }
     if(input->bad()) {std::cerr<<"Input read failure\n";return 2;}
     std::cerr<<"Records="<<valid<<" sequence-gaps="<<missing<<" malformed="<<malformed
-             <<"\nNative readings above are one-shot diagnostic candidates, not validated live metrics. Clocks, RPM, power and utilization: unavailable.\n";
+             <<"\nNative readings above are one-shot diagnostic candidates, not validated live metrics. RPM, power and utilization: unavailable.\n";
     for(const auto &entry:evidence)
         std::cerr<<"Adapter "<<entry.first<<": "<<ferrox::probe_verdict_name(entry.second.verdict)
                  <<" (diagnostic evidence only)\n";

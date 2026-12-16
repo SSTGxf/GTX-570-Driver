@@ -3,6 +3,7 @@
 #include <dispmprt.h>
 #include "hal.h"
 #include "native.h"
+#include "../../include/gtx570/clocks_gf110.h"
 #include "post.h"
 #include "../../include/gtx570/init_gf110.h"
 #include "../../include/gtx570/ddc.h"
@@ -124,6 +125,8 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
     FX_HW_PROBE probe;
     FX_INIT init = {0};
     FX_NATIVE_IO nativeIo;
+    FX_VRAM_LAYOUT memory = {0};
+    unsigned engineMask = 0, gpcKHz = 0, memoryKHz = 0;
     unsigned verified = 0, x = 0, y = 0;
     int sampled;
     NTSTATUS status = STATUS_INVALID_DEVICE_STATE;
@@ -143,8 +146,7 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
         FerroxRecordTrace(a,FxTraceStart,STATUS_SUCCESS,0,0);
         status = IdentifyAdapter(dx, a->pdo, &resources, &a->resetRequested);
         FerroxRecordTrace(a,FxTraceIdentify,status,resources.device,resources.boot0);
-        DbgPrintEx(DPFLTR_IHVVIDEO_ID,DPFLTR_INFO_LEVEL,
-            "FerroxIdentify step=%u status=%08x\\n",resources.identifyStep,(UINT)status);
+        FerroxRecordTrace(a,FxTraceIdentifyStep,status,resources.identifyStep,0);
         if (fx_init_identity(&init, NT_SUCCESS(status))) {
             verified |= FxGateIdentity;
             FerroxRecordTrace(a,FxTraceBoard,STATUS_SUCCESS,
@@ -158,10 +160,21 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
             sampled=fx_native_engines(&nativeIo,&x,&y);
             FerroxRecordTrace(a,FxTraceEngines,sampled?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
                 sampled?x:0,sampled?y:0);
-            sampled=fx_native_vram(&nativeIo,&x,&y);
+            if(sampled) engineMask=y;
+            sampled=fx_vram_stable(&nativeIo,&memory);
+            x=memory.total;
+            y=memory.active;
             FerroxRecordTrace(a,FxTraceVram,sampled?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
                 sampled?x:0,sampled?y:0);
-            (void)fx_init_memory(&init,sampled,x,y);
+            FerroxRecordTrace(a,FxTraceMemoryLayout,sampled?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
+                sampled?memory.disabled&((1u<<memory.slots)-1u):0,
+                sampled?memory.slots|(fx_vram_stock(&memory)?256u:0u):0);
+            (void)fx_init_memory(&init,fx_vram_stock(&memory),x,y);
+            /* Clock evidence is optional. No PLL programming or engine activation. */
+            if(engineMask&0x1000u) gpcKHz=fx_clock_khz(&nativeIo,FxClockGpc);
+            if(sampled) memoryKHz=fx_clock_khz(&nativeIo,FxClockMemory);
+            FerroxRecordTrace(a,FxTraceClock,(gpcKHz || memoryKHz)?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
+                gpcKHz,memoryKHz);
             x=y=0;sampled=fx_native_temperature(&nativeIo,&x);
             FerroxRecordTrace(a,FxTraceTemperature,sampled?STATUS_SUCCESS:STATUS_DEVICE_NOT_READY,
                 sampled?x:0,0);

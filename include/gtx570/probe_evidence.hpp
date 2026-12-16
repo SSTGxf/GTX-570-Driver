@@ -14,6 +14,7 @@ enum class ProbeVerdict { incomplete, rejected, identity_only, identity_and_post
 struct ProbeEvidence {
     std::uint64_t last{};
     std::uint32_t step{},nativeSeen{},adapter{};
+    unsigned memoryMiB{},partitions{},identityStatus{};
     bool removed{};
     bool linkOk{};
     unsigned linkGeneration{},linkWidth{};
@@ -39,11 +40,16 @@ struct ProbeEvidence {
         if(step==0 && t.event==1 && t.status==0) {step=1;ok=true;}
         else if(step==1 && t.event==2 && t.status==0) {step=2;ok=true;}
         else if(step==2 && t.event==3) {
+            identityStatus=t.status;
             identity=t.status==0 && ferrox_pci_match(FERROX_VENDOR,t.x,3) &&
                 ferrox_boot0_match(t.y);
             if(t.status==0 && !identity) {bad=true;verdict=ProbeVerdict::invalid;return;}
             step=3;ok=true;
-        } else if(step==3 && identity && t.event>=10 && t.event<=18) {
+        } else if(step==3 && t.event==21) {
+            ok=!nativeSeen && t.status==identityStatus && !t.y &&
+               (identity?t.x==8u:t.x<8u);
+            nativeSeen|=1u<<11;
+        } else if(step==3 && identity && t.event>=10 && t.event<=20) {
             // Native observations are optional, but a duplicate singleton,
             // impossible successful value or nonzero failed value is invalid.
             const unsigned bit=1u<<(t.event-10u);
@@ -51,6 +57,25 @@ struct ProbeEvidence {
             nativeSeen|=bit;
             if(t.event==10 && t.status==0)
                 ok=ok && t.x && t.x<=24576 && !(t.x%64) && t.y && t.y<=6;
+            if(t.event==10 && ok && !t.status) {
+                memoryMiB=t.x;
+                partitions=t.y;
+            }
+            if(t.event==19 && !t.status)
+                ok=ok && (t.x || t.y) && t.x<=4000000u && t.y<=4000000u;
+            if(t.event==20) {
+                unsigned slots=t.y&255u;
+                ok=ok && (nativeSeen&1u) && (t.status==0)==(partitions!=0);
+                if(!t.status) {
+                    ok=ok && slots && slots<=6 && t.y<=0x106u && !(t.y&~0x1ffu) &&
+                        t.x<(1u<<slots);
+                    unsigned active=0;
+                    for(unsigned i=0;ok && i<slots;++i)
+                        if(!(t.x&(1u<<i))) ++active;
+                    ok=ok && active==partitions &&
+                       (!(t.y&256u) || (memoryMiB==1280 && active==5));
+                }
+            }
             if(t.event==11 && t.status==0)
                 ok=ok && t.x && t.x<=150 && !t.y;
             if(t.event==12 && t.status==0)
