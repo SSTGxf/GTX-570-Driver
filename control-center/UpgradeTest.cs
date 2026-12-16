@@ -12,7 +12,7 @@ internal static class UpgradeTest {
         if(!value) throw new InvalidDataException("RC upgrade regression");
     }
     static void Test(string setup) {
-        const string tag="v0.5.8-RC.2";
+        const string tag="v0.5.9-dev";
         var releases=new[]{new Release {
             tag_name=tag, prerelease=true,
             assets=new[]{new Asset{name="FerroxSetup.exe"},new Asset{name="ferrox.json"},new Asset{name="ferrox.sig"}}
@@ -21,7 +21,7 @@ internal static class UpgradeTest {
         Require(Updates.Select(releases,"Developer").tag_name==tag);
         var gpu=new Adapter{Id=@"PCI\VEN_10DE&DEV_1081&SUBSYS_15723842&REV_A1"};
         var package=new Manifest{Tag=tag,Channel="Developer",Device="1081",MinBuild=19041,
-            Driver="0.5.7.0",Size=new FileInfo(setup).Length};
+            Driver="0.5.9.0",Size=new FileInfo(setup).Length};
         using(var hash=SHA256.Create())
         using(var file=File.OpenRead(setup))
             package.Sha256=BitConverter.ToString(hash.ComputeHash(file)).Replace("-","");
@@ -51,6 +51,6 @@ internal static class UpgradeTest {
         Directory.CreateDirectory(Storage.Root);
         try {Test(args[0]);}
         finally {Directory.Delete(Storage.Root,true);}
-        Console.WriteLine("RC to RC.2: channel, signed manifest, cached package, setup extraction and tamper rejection passed.");
+        Console.WriteLine("RC to development package: channel, signed manifest, cached package, setup extraction and tamper rejection passed.");
     }
 }

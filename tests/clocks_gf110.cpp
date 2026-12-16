@@ -41,6 +41,11 @@ int main() {
         CHECK(!fx_clock_khz(&io,FxClockGpc));
     }
     r.change=0;
+    // The preceding /2 stage brings even the maximum coefficient below
+    // the output ceiling. Bypass it to exercise final-rate rejection.
+    m[0x137004]=0x1ff01;
+    CHECK(fx_clock_khz(&io,FxClockGpc)==3442500);
+    m[0x137250]=0;
     for(unsigned invalid:{0x13c00u,0x3c01u,0x10001u,~0u,0x1ff01u}) {
         m[0x137004]=invalid;
         CHECK(!fx_clock_khz(&io,FxClockGpc));

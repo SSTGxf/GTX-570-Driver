@@ -143,7 +143,7 @@ jobs:
           path: original-rc
           persist-credentials: false
           sparse-checkout: control-center
-      - name: Verify original RC accepts signed RC.2 setup from cache
+      - name: Verify original RC accepts signed development setup from cache
         shell: pwsh
         run: |
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
