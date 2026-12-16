@@ -1,0 +1,74 @@
+name: Publish signed Ferrox RC.2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-rc2.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency: ferrox-release-rc2
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    env:
+      TAG: v0.5.8-RC.2
+      SOURCE: 93d39eaa9fc35fe422ec3f1631b5e9721c6e996f
+      EXPECTED: 6FB143A89B10449BFC573A69461233154BFF10874A44D154D40F337C60367E55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 93d39eaa9fc35fe422ec3f1631b5e9721c6e996f
+          persist-credentials: false
+      - name: Retrieve qualified Windows installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh run download 49781762956 -n FerroxSetup-x64 -D package -R $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -or (Get-FileHash package/FerroxSetup.exe).Hash -ne $env:EXPECTED) { throw 'Unexpected build' }
+      - name: Sign the Developer manifest with an ephemeral RC.2 key
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cert = New-SelfSignedCertificate -Subject 'CN=Ferrox Panel RC.2 Developer release only' -Type CodeSigningCert -KeyAlgorithm RSA -KeyLength 3072 -KeyExportPolicy NonExportable -CertStoreLocation Cert:\CurrentUser\My
+          try {
+            & ./control-center/New-ReleaseManifest.ps1 -Setup ./package/FerroxSetup.exe -Tag $env:TAG -Driver 0.5.7.0 -Device 1081 -Thumbprint $cert.Thumbprint
+            $fingerprint = (Get-FileHash package/release.cer).Hash
+            Write-Host "RC2 certificate fingerprint $fingerprint"
+            @"
+          Ferrox Panel v0.5.8-RC.2 for Windows x64 and GTX 570 device 1081.
+          Restores the adapter overview and reorganizes hardware, recovery and update controls.
+
+          In the first RC choose Developer. Verify release.cer against the SHA-256 in the publishing workflow, then import it in Panel Settings only. Select Drivers and check for updates. This one-time key signs the update manifest for this prerelease only.
+
+          For a Panel update use Install package in Setup, close the old Panel, then reopen Ferrox Panel from Start. Driver staging and binding are separate lab actions. The bundled 0.5.7 diagnostic intentionally fails device startup.
+
+          Certificate SHA-256 $fingerprint
+          Installer SHA-256 $env:EXPECTED
+          "@ | Set-Content notes.md
+          } finally {
+            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+          }
+      - name: Publish prerelease and verify downloaded assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release create $env:TAG package/FerroxSetup.exe package/ferrox.json package/ferrox.sig package/release.cer --prerelease --target $env:SOURCE --title "Ferrox Panel v0.5.8-RC.2" --notes-file notes.md -R $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE) { throw 'Publication failed. Check existing releases before retrying.' }
+          gh release download $env:TAG -D verified -R $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE) { throw 'Download failed' }
+          foreach ($name in 'FerroxSetup.exe','ferrox.json','ferrox.sig','release.cer') {
+            if ((Get-FileHash "verified/$name").Hash -ne (Get-FileHash "package/$name").Hash) { throw "Mismatch $name" }
+          }
+          $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey([Security.Cryptography.X509Certificates.X509Certificate2]::new([IO.File]::ReadAllBytes("$pwd/verified/release.cer")))
+          $bytes = [IO.File]::ReadAllBytes("$pwd/verified/ferrox.json")
+          $sig = [IO.File]::ReadAllBytes("$pwd/verified/ferrox.sig")
+          if (!$key.VerifyData($bytes,$sig,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)) { throw 'Signature mismatch' }
+          $manifest = Get-Content verified/ferrox.json -Raw | ConvertFrom-Json
+          if ($manifest.Channel -ne 'Developer' -or $manifest.Tag -cne $env:TAG -or $manifest.Sha256 -ne $env:EXPECTED) { throw 'Manifest mismatch' }
+          Write-Host "VERIFIED $env:TAG Developer $((Get-FileHash verified/release.cer).Hash)"
