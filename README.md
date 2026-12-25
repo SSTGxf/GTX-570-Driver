@@ -4,6 +4,10 @@ Built for forgotten silicon.
 
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
 
+## v0.6.0-alpha — firmware display
+
+[First picture](docs/V060.md) adds a separate display-only driver, `FerroxDisplay.sys`. It draws the Windows desktop with the CPU on the framebuffer the video BIOS set up, at that one resolution. It writes no GPU registers. It compiles, signs and stages in CI but **has not run on a GTX 570 yet**. The read-only diagnostic is unchanged and still refuses to start.
+
 ## v0.5.9 development — GF110 startup diagnostics
 
 [Startup capture guide](docs/V059.md) covers the 0.5.9.0 diagnostic package, read-only clock decoding, per-partition VRAM validation and identification checkpoints. Operational startup remains blocked. The current Panel release is v0.5.8-RC.2.
@@ -50,7 +54,7 @@ Includes v0.4.4 mocked DDC/HPD transport, fixed-mode path policy, CPU shadow-buf
 Added a standalone [read-only KMDF PCI probe](kernel/probe/README.md). It is not a WDDM driver, has no INF, and intentionally refuses successful device start. No hardware testing has occurred.
 
 ## Status
-No operational display output, command submission, shader backend, Vulkan ICD or DXR. A diagnostic package cannot replace a functioning display driver.
+Firmware-framebuffer display output is written but unproven on hardware. No native mode setting, command submission, shader backend, Vulkan ICD or DXR. A diagnostic package cannot replace a functioning display driver.
 
 ## Planned architecture
 Our WDDM kernel miniport owns hardware initialization, memory, scheduling, interrupts and submission. Our user-mode Direct3D drivers and Vulkan ICD share a graphics core, compiler and resource manager. DXBC (SM 5.0/5.1), DXIL and SPIR-V are intended inputs; the final output must be GF110 machine code, not DXBC sent directly to silicon.

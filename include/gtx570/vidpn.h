@@ -17,6 +17,7 @@ typedef struct {
     FX_LAYOUT layout;
     unsigned pixelHz, totalX, totalY;
     int ready;
+    int firmware; /* Timing is whatever firmware set, reported as unspecified. */
 } FX_FIXED_PATH;
 
 static __inline int fx_fixed_path(FX_FIXED_PATH *out, const FX_FRAME *frame,
@@ -51,8 +52,9 @@ static __inline int fx_fixed_path(FX_FIXED_PATH *out, const FX_FRAME *frame,
  * frequencies, not rounded integer Hz. Bound the denominator to UINT32. */
 static __inline int fx_fixed_timing_valid(const FX_FIXED_PATH *fixed)
 {
-    return fixed && fixed->ready && fx_surface_bytes(fixed->layout) &&
-        fixed->pixelHz && fixed->totalX >= fixed->layout.width &&
+    if (!fixed || !fixed->ready || !fx_surface_bytes(fixed->layout)) return 0;
+    if (fixed->firmware) return !fixed->pixelHz && !fixed->totalX && !fixed->totalY;
+    return fixed->pixelHz && fixed->totalX >= fixed->layout.width &&
         fixed->totalY >= fixed->layout.height && fixed->totalX &&
         fixed->totalY <= 0xffffffffu / fixed->totalX;
 }

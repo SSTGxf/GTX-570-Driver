@@ -4,6 +4,7 @@
 #include "hal.h"
 #include "native.h"
 #include "../../include/gtx570/clocks_gf110.h"
+#pragma warning(disable:4505) /* MapPostWritable is for the display build only. */
 #include "post.h"
 #include "../../include/gtx570/init_gf110.h"
 #include "../../include/gtx570/ddc.h"
@@ -190,7 +191,7 @@ static NTSTATUS Start(PVOID context, DXGK_START_INFO *start,
             if (InterlockedCompareExchange(&a->resetRequested, 0, 0))
                 status = STATUS_DEVICE_NOT_READY;
             else
-                status = AcquirePost(&a->display, dx, &resources, &a->resetRequested);
+                status = AcquirePost(&a->display, dx, &resources, &a->resetRequested, MapPost);
             FerroxRecordTrace(a,FxTracePost,status,a->display.info.Width,a->display.info.Height);
             (void)fx_init_post(&init,NT_SUCCESS(status));
             if (NT_SUCCESS(status)) {

@@ -4,15 +4,19 @@
     <Km>$(WDK)\Include\10.0.26100.0\km</Km>
     <LibDir>$(WDK)\Lib\10.0.26100.0\km\x64</LibDir>
     <Out>$(MSBuildThisFileDirectory)..\..\out</Out>
+    <DisplayOut>$(MSBuildThisFileDirectory)..\..\out-display</DisplayOut>
   </PropertyGroup>
   <Target Name="Build">
     <Error Condition="!Exists('$(Km)\dispmprt.h') Or !Exists('$(Inc)\shared\sal.h') Or !Exists('$(LibDir)\displib.lib')" Text="Incomplete SDK/WDK" />
-    <MakeDir Directories="$(Out)\package"/>
+    <MakeDir Directories="$(Out)\package;$(DisplayOut)\package"/>
     <Exec Command='cl /nologo /c /TC /kernel /GS /O2 /W4 /Zl /D_AMD64_ /DAMD64 /WX /D_WIN32_WINNT=0x0A00 /DNTDDI_VERSION=0x0A000008 /I"$(Km)" /I"$(Km)\crt" /I"$(Km)\..\shared" /I"$(Inc)\shared" /I"$(Inc)\ucrt" /Fo"$(Out)\driver.obj" driver.c'/>
+    <Exec Command='cl /nologo /c /TC /kernel /GS /O2 /W4 /Zl /D_AMD64_ /DAMD64 /WX /D_WIN32_WINNT=0x0A00 /DNTDDI_VERSION=0x0A000008 /I"$(Km)" /I"$(Km)\crt" /I"$(Km)\..\shared" /I"$(Inc)\shared" /I"$(Inc)\ucrt" /Fo"$(Out)\firmware-driver.obj" firmware-driver.c'/>
     <Exec Command='cl /nologo /c /TC /kernel /GS /O2 /W4 /Zl /D_AMD64_ /DAMD64 /WX /D_WIN32_WINNT=0x0A00 /DNTDDI_VERSION=0x0A000008 /I"$(Km)" /I"$(Km)\crt" /I"$(Km)\..\shared" /I"$(Inc)\shared" /I"$(Inc)\ucrt" /Fo"$(Out)\native-ddc.obj" native-ddc.c'/>
     <Exec Command='cl /nologo /c /TC /kernel /GS /O2 /W4 /Zl /D_AMD64_ /DAMD64 /WX /D_WIN32_WINNT=0x0A00 /DNTDDI_VERSION=0x0A000008 /I"$(Km)" /I"$(Km)\crt" /I"$(Km)\..\shared" /I"$(Inc)\shared" /I"$(Inc)\ucrt" /Fo"$(Out)\fixed-display.obj" fixed-display.c'/>
     <Exec Command='link /driver /OPT:NOREF /release /machine:x64 /subsystem:native /entry:GsDriverEntry /nodefaultlib /out:"$(Out)\Ferrox-linkcheck.sys" "$(Out)\driver.obj" "$(Out)\native-ddc.obj" "$(Out)\fixed-display.obj" /libpath:"$(LibDir)" ntoskrnl.lib hal.lib displib.lib bufferoverflowfastfailk.lib'/>
     <Exec Command='link /driver /release /machine:x64 /subsystem:native /entry:GsDriverEntry /nodefaultlib /out:"$(Out)\package\Ferrox.sys" "$(Out)\driver.obj" /libpath:"$(LibDir)" ntoskrnl.lib hal.lib displib.lib bufferoverflowfastfailk.lib'/>
+    <Exec Command='link /driver /release /machine:x64 /subsystem:native /entry:GsDriverEntry /nodefaultlib /out:"$(DisplayOut)\package\FerroxDisplay.sys" "$(Out)\firmware-driver.obj" "$(Out)\fixed-display.obj" /libpath:"$(LibDir)" ntoskrnl.lib hal.lib displib.lib bufferoverflowfastfailk.lib'/>
     <Copy SourceFiles="Ferrox.inf" DestinationFolder="$(Out)\package"/>
+    <Copy SourceFiles="FerroxDisplay.inf" DestinationFolder="$(DisplayOut)\package"/>
   </Target>
 </Project>

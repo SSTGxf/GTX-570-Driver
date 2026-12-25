@@ -19,6 +19,7 @@ ARM/
 ARM64/
 build/
 out/
+out-display/
 *.obj
 *.lib
 *.dll

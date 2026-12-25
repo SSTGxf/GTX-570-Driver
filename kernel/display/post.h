@@ -13,6 +13,16 @@ static void UnmapPost(void *mapping, unsigned bytes)
     MmUnmapIoSpace(mapping, bytes);
 }
 
+/* Pixels only. Prefer write combining, fall back to uncached. */
+static void *MapPostWritable(unsigned long long address, unsigned bytes)
+{
+    PHYSICAL_ADDRESS pa;
+    void *p;
+    pa.QuadPart = (LONGLONG)address;
+    p = MmMapIoSpaceEx(pa, bytes, PAGE_READWRITE | PAGE_WRITECOMBINE);
+    return p ? p : MmMapIoSpaceEx(pa, bytes, PAGE_READWRITE | PAGE_NOCACHE);
+}
+
 typedef struct {
     DXGK_DISPLAY_INFORMATION info;
     BOOLEAN acquired;
@@ -21,7 +31,7 @@ typedef struct {
 
 _IRQL_requires_(PASSIVE_LEVEL)
 static NTSTATUS AcquirePost(POST_DISPLAY *display, DXGKRNL_INTERFACE *dx,
-    const FX_RESOURCES *resources, volatile LONG *reset)
+    const FX_RESOURCES *resources, volatile LONG *reset, FX_MAP map)
 {
     DXGK_DISPLAY_INFORMATION *info = &display->info;
     FX_POST post = {0};
@@ -50,15 +60,16 @@ static NTSTATUS AcquirePost(POST_DISPLAY *display, DXGKRNL_INTERFACE *dx,
     post.acpi = info->AcpiId;
     if (InterlockedCompareExchange(reset,0,0)) return STATUS_DEVICE_NOT_READY;
     if (!fx_frame_attach(&display->frame, &post, resources->ranges, resources->count,
-                         MapPost, UnmapPost))
+                         map, UnmapPost))
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     if (InterlockedCompareExchange(reset,0,0)) {
         fx_frame_detach(&display->frame);
         return STATUS_DEVICE_NOT_READY;
     }
     DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_INFO_LEVEL,
-        "Ferrox POST %ux%u pitch=%u format=%u target=%u mapped read-only\n",
-        info->Width, info->Height, info->Pitch, (UINT)info->ColorFormat, info->TargetId);
+        "Ferrox POST %ux%u pitch=%u format=%u target=%u mapped %s\n",
+        info->Width, info->Height, info->Pitch, (UINT)info->ColorFormat, info->TargetId,
+        map == MapPost ? "read-only" : "writable");
     return STATUS_SUCCESS;
 }
 

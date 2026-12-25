@@ -54,6 +54,9 @@ jobs:
           $pkg = "$pwd\out\package"
           & $verify /v "$pkg\Ferrox.inf"
           if ($LASTEXITCODE) { throw 'INF validation failed' }
+          $displayPkg = "$pwd\out-display\package"
+          & $verify /v "$displayPkg\FerroxDisplay.inf"
+          if ($LASTEXITCODE) { throw 'Display INF validation failed' }
           $cert = $null
           $pfx = Join-Path $env:RUNNER_TEMP ("ferrox-" + [guid]::NewGuid() + ".pfx")
           try {
@@ -85,6 +88,14 @@ jobs:
               if ($LASTEXITCODE) { throw "Signing failed $ext" }
               if ((Get-AuthenticodeSignature "$pkg\Ferrox.$ext").SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw 'Signer mismatch' }
             }
+            foreach ($ext in 'sys','cat') {
+              if ($ext -eq 'cat') {
+                & $cat "/driver:$displayPkg" /os:10_X64
+                if ($LASTEXITCODE) { throw 'Display catalog generation failed' }
+              }
+              & $sign sign /fd SHA256 /sha1 $cert.Thumbprint "$displayPkg\FerroxDisplay.$ext"
+              if ($LASTEXITCODE) { throw "Display signing failed $ext" }
+            }
             Export-Certificate -Cert $cert -FilePath out/Ferrox.cer
           } finally {
             Remove-Item Env:FERROX_TEST_PFX_B64,Env:FERROX_TEST_PFX_PASSWORD -ErrorAction SilentlyContinue
@@ -94,7 +105,7 @@ jobs:
           Get-FileHash out/Ferrox.cer -Algorithm SHA256 | Format-List
           # The candidate must link, but is deliberately never distributed or signed.
           Get-Item out/Ferrox-linkcheck.sys
-          Remove-Item out/Ferrox-linkcheck.sys,out/driver.obj,out/native-ddc.obj,out/fixed-display.obj
+          Remove-Item out/Ferrox-linkcheck.sys,out/driver.obj,out/firmware-driver.obj,out/native-ddc.obj,out/fixed-display.obj
           Copy-Item build/Release/ferrox-monitor.exe out/ferrox-monitor.exe
           $imports = dumpbin /imports "$pkg\Ferrox.sys"
           if ($LASTEXITCODE -or !($imports -match "MmMapIoSpaceEx") -or !($imports -match "MmUnmapIoSpace")) { throw "Missing MMIO functions" }
@@ -102,6 +113,17 @@ jobs:
           $modules
           if ($modules -notcontains 'ntoskrnl.exe' -or ($modules | Where-Object { $_ -notin 'ntoskrnl.exe','hal.dll' })) { throw "Unexpected SYS imports" }
           $imports | Out-File out/imports.txt
+          $displayImports = dumpbin /imports "$displayPkg\FerroxDisplay.sys"
+          if ($LASTEXITCODE) { throw 'Display import listing failed' }
+          $displayModules = @($displayImports | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.(dll|sys|exe)$' -and $_ -notmatch '^Dump of file ' })
+          if ($displayModules -notcontains 'ntoskrnl.exe' -or ($displayModules | Where-Object { $_ -notin 'ntoskrnl.exe','hal.dll' })) { throw 'Unexpected display SYS imports' }
+          $displayImports | Out-File out-display/imports.txt
+          Copy-Item out/Ferrox.cer out-display/Ferrox.cer
+          Copy-Item docs/V060.md out-display/README-FIRST.md
+          $env:GITHUB_SHA | Out-File out-display/commit.txt
+          Get-ChildItem out-display -Recurse -File | Where-Object Name -ne 'hashes.txt' | Get-FileHash | ForEach-Object {
+            "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
+          } | Tee-Object -FilePath out-display/hashes.txt
           $env:GITHUB_SHA | Out-File out/commit.txt
           & cl /nologo /std:c++17 /EHsc /W4 /WX /O2 /DUNICODE /D_UNICODE "/Fo:out/LabBind.obj" "/Fe:out/FerroxLabBind.exe" "$pwd\installer\LabBind.cpp" /link setupapi.lib newdev.lib user32.lib advapi32.lib cfgmgr32.lib
           if ($LASTEXITCODE) { throw 'Lab helper compile failed' }
@@ -191,6 +213,13 @@ jobs:
             $code = $LASTEXITCODE
             $stage | Tee-Object -FilePath out/staging-ci.txt
             if ($code -ne 0) { throw "Windows driver-store staging failed ($code)" }
+            $displayPkg = "$pwd\out-display\package"
+            foreach ($ext in 'inf','sys') {
+              & $sign verify /pa /v /c "$displayPkg\FerroxDisplay.cat" "$displayPkg\FerroxDisplay.$ext"
+              if ($LASTEXITCODE) { throw "Display catalog membership failed: $ext" }
+            }
+            & "$env:WINDIR\System32\pnputil.exe" /add-driver "$displayPkg\FerroxDisplay.inf"
+            if ($LASTEXITCODE) { throw "Display package staging failed ($LASTEXITCODE)" }
             Write-Host 'Driver-store staging accepted on CI. No device binding or kernel start tested.'
           } finally {
             if (Test-Path $publisher) { Remove-Item $publisher }
@@ -219,4 +248,9 @@ jobs:
         with:
           name: Ferrox-x64-diagnostic
           path: out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FerroxDisplay-x64-alpha
+          path: out-display/
           if-no-files-found: error

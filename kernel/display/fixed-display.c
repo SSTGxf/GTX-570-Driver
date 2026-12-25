@@ -1,4 +1,5 @@
-/* Compiled separately from diagnostic SYS. These routines implement real
+/* The firmware-timed path is used by firmware-driver.c. The rest is
+ * compiled separately from diagnostic SYS. These routines implement real
  * WDDM object inspection and synchronous presentation, but do not establish
  * a physical route, program timings, or authorize any hardware writes.
  * Caller must own the verified adapter lifetime, lock, and mode mappings.
@@ -10,6 +11,16 @@
 #include "../../include/gtx570/display_gate.h"
 #include "../../include/gtx570/scanout_session.h"
 
+/* Display-only sources and paths use the SCRGB token in WDDM, and the OS may
+ * leave it uninitialized. The strict native path keeps its SRGB contract. */
+static D3DKMDT_COLOR_BASIS PathBasis(const FX_FIXED_PATH *fixed)
+{
+    return fixed->firmware?D3DKMDT_CB_SCRGB:D3DKMDT_CB_SRGB;
+}
+static int BasisMatches(D3DKMDT_COLOR_BASIS basis,const FX_FIXED_PATH *fixed)
+{
+    return basis==PathBasis(fixed) || (fixed->firmware && basis==D3DKMDT_CB_UNINITIALIZED);
+}
 static int SourceMatches(const D3DKMDT_VIDPN_SOURCE_MODE *m,const FX_FIXED_PATH *fixed)
 {
     const D3DKMDT_GRAPHICS_RENDERING_FORMAT *g;
@@ -22,11 +33,13 @@ static int SourceMatches(const D3DKMDT_VIDPN_SOURCE_MODE *m,const FX_FIXED_PATH 
     return fx_surface_bytes(l) && l.width==fixed->layout.width &&
         l.height==fixed->layout.height && l.format==fixed->layout.format &&
         g->VisibleRegionSize.cx==l.width && g->VisibleRegionSize.cy==l.height &&
-        g->ColorBasis==D3DKMDT_CB_SRGB && g->PixelValueAccessMode==D3DKMDT_PVAM_DIRECT;
+        BasisMatches(g->ColorBasis,fixed) && g->PixelValueAccessMode==D3DKMDT_PVAM_DIRECT;
 }
 static int TargetMatches(const D3DKMDT_VIDPN_TARGET_MODE *m,const FX_FIXED_PATH *fixed)
 {
     const D3DKMDT_VIDEO_SIGNAL_INFO *s=&m->VideoSignalInfo;
+    if(fixed->firmware)
+        return s->ActiveSize.cx==fixed->layout.width && s->ActiveSize.cy==fixed->layout.height;
     return s->ActiveSize.cx==fixed->layout.width && s->ActiveSize.cy==fixed->layout.height &&
         s->TotalSize.cx==fixed->totalX && s->TotalSize.cy==fixed->totalY &&
         s->PixelRate==fixed->pixelHz && s->ScanLineOrdering==D3DDDI_VSSLO_PROGRESSIVE;
@@ -34,8 +47,19 @@ static int TargetMatches(const D3DKMDT_VIDPN_TARGET_MODE *m,const FX_FIXED_PATH 
 static int PathMatches(const D3DKMDT_VIDPN_PRESENT_PATH *p,const FX_FIXED_PATH *fixed,int pinned)
 {
     const D3DKMDT_VIDPN_PRESENT_PATH_TRANSFORMATION *t=&p->ContentTransformation;
-    return p->VidPnSourceId==0 && p->VidPnTargetId==fixed->target &&
-        (t->Scaling==D3DKMDT_VPPS_IDENTITY ||
+    if(p->VidPnSourceId!=0 || p->VidPnTargetId!=fixed->target)return 0;
+    if(fixed->firmware) {
+        /* Source and target are the same size, so centered is identity. */
+        return (t->Scaling==D3DKMDT_VPPS_IDENTITY || t->Scaling==D3DKMDT_VPPS_CENTERED ||
+                t->Scaling==D3DKMDT_VPPS_NOTSPECIFIED || t->Scaling==D3DKMDT_VPPS_UNINITIALIZED ||
+                (!pinned && t->Scaling==D3DKMDT_VPPS_UNPINNED)) &&
+            (t->Rotation==D3DKMDT_VPPR_IDENTITY || t->Rotation==D3DKMDT_VPPR_NOTSPECIFIED ||
+                t->Rotation==D3DKMDT_VPPR_UNINITIALIZED ||
+                (!pinned && t->Rotation==D3DKMDT_VPPR_UNPINNED)) &&
+            (!pinned || (BasisMatches(p->VidPnTargetColorBasis,fixed) &&
+                p->GammaRamp.Type==D3DDDI_GAMMARAMP_DEFAULT));
+    }
+    return (t->Scaling==D3DKMDT_VPPS_IDENTITY ||
             (!pinned && t->Scaling==D3DKMDT_VPPS_UNPINNED)) &&
         (t->Rotation==D3DKMDT_VPPR_IDENTITY ||
             (!pinned && t->Rotation==D3DKMDT_VPPR_UNPINNED)) &&
@@ -55,22 +79,22 @@ static NTSTATUS CheckSource(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
     NTSTATUS st,release;
     if(hasPinned)*hasPinned=0;
     st=v->pfnAcquireSourceModeSet(h,0,&set,&ops);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!ops || !ops->pfnAcquirePinnedModeInfo || !ops->pfnReleaseModeInfo)
         st=STATUS_INVALID_DEVICE_STATE;
     else {
         st=ops->pfnAcquirePinnedModeInfo(set,&m);
-        if(st==STATUS_SUCCESS) {
+        if(NT_SUCCESS(st)) {
             if(hasPinned)*hasPinned=m!=NULL;
             st=(m?SourceMatches(m,fixed):!pinned)?STATUS_SUCCESS:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
             if(m) {
                 release=ops->pfnReleaseModeInfo(set,m);
-                if(release!=STATUS_SUCCESS)st=release;
+                if(!NT_SUCCESS(release))st=release;
             }
         }
     }
     release=v->pfnReleaseSourceModeSet(h,set);
-    return release!=STATUS_SUCCESS?release:st;
+    return !NT_SUCCESS(release)?release:st;
 }
 static NTSTATUS CheckTarget(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
     const FX_FIXED_PATH *fixed,int pinned,int *hasPinned)
@@ -81,22 +105,22 @@ static NTSTATUS CheckTarget(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v,
     NTSTATUS st,release;
     if(hasPinned)*hasPinned=0;
     st=v->pfnAcquireTargetModeSet(h,fixed->target,&set,&ops);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!ops || !ops->pfnAcquirePinnedModeInfo || !ops->pfnReleaseModeInfo)
         st=STATUS_INVALID_DEVICE_STATE;
     else {
         st=ops->pfnAcquirePinnedModeInfo(set,&m);
-        if(st==STATUS_SUCCESS) {
+        if(NT_SUCCESS(st)) {
             if(hasPinned)*hasPinned=m!=NULL;
             st=(m?TargetMatches(m,fixed):!pinned)?STATUS_SUCCESS:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
             if(m) {
                 release=ops->pfnReleaseModeInfo(set,m);
-                if(release!=STATUS_SUCCESS)st=release;
+                if(!NT_SUCCESS(release))st=release;
             }
         }
     }
     release=v->pfnReleaseTargetModeSet(h,set);
-    return release!=STATUS_SUCCESS?release:st;
+    return !NT_SUCCESS(release)?release:st;
 }
 
 /* Read an actual OS-owned VidPN, release every acquired object and return
@@ -119,13 +143,13 @@ NTSTATUS FerroxInspectQualifiedVidPn(DXGKCB_QUERYVIDPNINTERFACE query,
     if(!h)return STATUS_SUCCESS;
     if(!query)return STATUS_INVALID_DEVICE_STATE;
     st=query(h,DXGK_VIDPN_INTERFACE_VERSION_V1,&v);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!v || !v->pfnGetTopology)return STATUS_INVALID_DEVICE_STATE;
     st=v->pfnGetTopology(h,&top,&ops);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!ops || !ops->pfnGetNumPaths)return STATUS_INVALID_DEVICE_STATE;
     st=ops->pfnGetNumPaths(top,&n);
-    if(st!=STATUS_SUCCESS || !n)return st;
+    if(!NT_SUCCESS(st) || !n)return st;
     if(n!=1 || !fx_fixed_timing_valid(fixed))
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     if(!ops->pfnAcquireFirstPathInfo || !ops->pfnReleasePathInfo ||
@@ -133,20 +157,33 @@ NTSTATUS FerroxInspectQualifiedVidPn(DXGKCB_QUERYVIDPNINTERFACE query,
        !v->pfnAcquireTargetModeSet || !v->pfnReleaseTargetModeSet)
         return STATUS_INVALID_DEVICE_STATE;
     st=ops->pfnAcquireFirstPathInfo(top,&p);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!p)return STATUS_INVALID_DEVICE_STATE;
     st=PathMatches(p,fixed,pinned)?STATUS_SUCCESS:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     release=ops->pfnReleasePathInfo(top,p);
-    if(release!=STATUS_SUCCESS)return release;
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(release))return release;
+    if(!NT_SUCCESS(st))return st;
     st=CheckSource(h,v,fixed,pinned,NULL);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     st=CheckTarget(h,v,fixed,pinned,NULL);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     r.source=0;r.target=fixed->target;r.width=fixed->layout.width;
     r.height=fixed->layout.height;r.pitch=fixed->layout.pitch;r.format=fixed->layout.format;
     r.identityScaling=r.identityRotation=r.defaultGamma=r.noProtection=1;
     *out=r;*count=1;return STATUS_SUCCESS;
+}
+
+/* Real timing is unknown and is reported that way, never invented. */
+VOID FerroxFirmwareSignal(D3DKMDT_VIDEO_SIGNAL_INFO *s,const FX_FIXED_PATH *fixed)
+{
+    RtlZeroMemory(s,sizeof(*s));
+    s->VideoStandard=D3DKMDT_VSS_OTHER;
+    s->ActiveSize.cx=s->TotalSize.cx=fixed->layout.width;
+    s->ActiveSize.cy=s->TotalSize.cy=fixed->layout.height;
+    s->VSyncFreq.Numerator=s->VSyncFreq.Denominator=D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    s->HSyncFreq.Numerator=s->HSyncFreq.Denominator=D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    s->PixelRate=D3DKMDT_FREQUENCY_NOTSPECIFIED;
+    s->ScanLineOrdering=D3DDDI_VSSLO_PROGRESSIVE;
 }
 
 /* Populate and assign one unpinned, non-pivot mode set. The future
@@ -168,11 +205,11 @@ static NTSTATUS AssignFixedSource(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v
        !v->pfnAssignSourceModeSet || !v->pfnReleaseSourceModeSet)
         return STATUS_INVALID_PARAMETER;
     st=v->pfnCreateNewSourceModeSet(h,0,&set,&ops);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!ops || !ops->pfnCreateNewModeInfo || !ops->pfnAddMode ||
        !ops->pfnReleaseModeInfo || (pin && !ops->pfnPinMode)){st=STATUS_INVALID_DEVICE_STATE;goto done;}
     st=ops->pfnCreateNewModeInfo(set,&m);
-    if(st!=STATUS_SUCCESS)goto done;
+    if(!NT_SUCCESS(st))goto done;
     if(!m){st=STATUS_INVALID_DEVICE_STATE;goto done;}
     m->Type=D3DKMDT_RMT_GRAPHICS;
     g=&m->Format.Graphics;
@@ -181,18 +218,18 @@ static NTSTATUS AssignFixedSource(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v
     g->PrimSurfSize.cy=g->VisibleRegionSize.cy=fixed->layout.height;
     g->Stride=fixed->layout.pitch;
     g->PixelFormat=fixed->layout.format==FxBgra?D3DDDIFMT_A8R8G8B8:D3DDDIFMT_X8R8G8B8;
-    g->ColorBasis=D3DKMDT_CB_SRGB;
+    g->ColorBasis=PathBasis(fixed);
     g->PixelValueAccessMode=D3DKMDT_PVAM_DIRECT;
     modeId=m->Id;
     st=ops->pfnAddMode(set,m);
-    if(st!=STATUS_SUCCESS){
+    if(!NT_SUCCESS(st)){
         release=ops->pfnReleaseModeInfo(set,m);
-        if(release!=STATUS_SUCCESS)st=release;
+        if(!NT_SUCCESS(release))st=release;
         goto done;
     }
     if(pin) {
         st=ops->pfnPinMode(set,modeId);
-        if(st!=STATUS_SUCCESS)goto done;
+        if(!NT_SUCCESS(st))goto done;
     }
     st=v->pfnAssignSourceModeSet(h,0,set);
     /* The OS consumes the set after validating the arguments, even on
@@ -202,7 +239,7 @@ static NTSTATUS AssignFixedSource(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v
        st!=STATUS_GRAPHICS_INVALID_VIDPN_SOURCEMODESET)return st;
 done:
     release=v->pfnReleaseSourceModeSet(h,set);
-    return release!=STATUS_SUCCESS?release:st;
+    return !NT_SUCCESS(release)?release:st;
 }
 
 _IRQL_requires_(PASSIVE_LEVEL)
@@ -220,11 +257,11 @@ static NTSTATUS AssignFixedTarget(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v
        !v->pfnAssignTargetModeSet || !v->pfnReleaseTargetModeSet)
         return STATUS_INVALID_PARAMETER;
     st=v->pfnCreateNewTargetModeSet(h,fixed->target,&set,&ops);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!ops || !ops->pfnCreateNewModeInfo || !ops->pfnAddMode ||
        !ops->pfnReleaseModeInfo || (pin && !ops->pfnPinMode)){st=STATUS_INVALID_DEVICE_STATE;goto done;}
     st=ops->pfnCreateNewModeInfo(set,&m);
-    if(st!=STATUS_SUCCESS)goto done;
+    if(!NT_SUCCESS(st))goto done;
     if(!m){st=STATUS_INVALID_DEVICE_STATE;goto done;}
     s=&m->VideoSignalInfo;
     RtlZeroMemory(s,sizeof(*s));
@@ -236,16 +273,20 @@ static NTSTATUS AssignFixedTarget(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v
     s->VSyncFreq.Numerator=fixed->pixelHz;s->VSyncFreq.Denominator=fixed->totalX*fixed->totalY;
     s->ScanLineOrdering=D3DDDI_VSSLO_PROGRESSIVE;
     m->Preference=D3DKMDT_MP_NOTPREFERRED;
+    if(fixed->firmware) {
+        FerroxFirmwareSignal(s,fixed);
+        m->Preference=D3DKMDT_MP_PREFERRED;
+    }
     modeId=m->Id;
     st=ops->pfnAddMode(set,m);
-    if(st!=STATUS_SUCCESS){
+    if(!NT_SUCCESS(st)){
         release=ops->pfnReleaseModeInfo(set,m);
-        if(release!=STATUS_SUCCESS)st=release;
+        if(!NT_SUCCESS(release))st=release;
         goto done;
     }
     if(pin) {
         st=ops->pfnPinMode(set,modeId);
-        if(st!=STATUS_SUCCESS)goto done;
+        if(!NT_SUCCESS(st))goto done;
     }
     st=v->pfnAssignTargetModeSet(h,fixed->target,set);
     /* The OS consumes the set after validating the arguments, even on
@@ -255,7 +296,7 @@ static NTSTATUS AssignFixedTarget(D3DKMDT_HVIDPN h,const DXGK_VIDPN_INTERFACE *v
        st!=STATUS_GRAPHICS_INVALID_VIDPN_TARGETMODESET)return st;
 done:
     release=v->pfnReleaseTargetModeSet(h,set);
-    return release!=STATUS_SUCCESS?release:st;
+    return !NT_SUCCESS(release)?release:st;
 }
 
 /* Construct a single qualified functional topology, including pinned modes.
@@ -277,17 +318,17 @@ NTSTATUS FerroxRecommendFixedVidPn(DXGKCB_QUERYVIDPNINTERFACE query,
     if(!query || !h || !fx_fixed_timing_valid(fixed) ||
        KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
     st=query(h,DXGK_VIDPN_INTERFACE_VERSION_V1,&v);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!v || !v->pfnGetTopology)return STATUS_INVALID_DEVICE_STATE;
     st=v->pfnGetTopology(h,&top,&ops);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!ops || !ops->pfnGetNumPaths || !ops->pfnCreateNewPathInfo ||
        !ops->pfnAddPath)return STATUS_INVALID_DEVICE_STATE;
     st=ops->pfnGetNumPaths(top,&n);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(n)return STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN;
     st=ops->pfnCreateNewPathInfo(top,&path);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!path)return STATUS_INVALID_DEVICE_STATE;
     RtlZeroMemory(path,sizeof(*path));
     path->VidPnSourceId=0;path->VidPnTargetId=fixed->target;
@@ -306,13 +347,13 @@ NTSTATUS FerroxRecommendFixedVidPn(DXGKCB_QUERYVIDPNINTERFACE query,
     /* The VidPN manager owns the path after AddPath is called. Do not
        release it again on failure; see the WDK ReleasePathInfo contract. */
     st=ops->pfnAddPath(top,path);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     st=AssignFixedSource(h,v,fixed,1);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     st=AssignFixedTarget(h,v,fixed,1);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     st=FerroxInspectQualifiedVidPn(query,h,fixed,1,&result,&count);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     return count==1?STATUS_SUCCESS:STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN;
 }
 
@@ -338,13 +379,13 @@ NTSTATUS FerroxEnumerateFixedModes(DXGKCB_QUERYVIDPNINTERFACE query,
        KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
     h=args->hConstrainingVidPn;
     st=query(h,DXGK_VIDPN_INTERFACE_VERSION_V1,&v);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!v || !v->pfnGetTopology)return STATUS_INVALID_DEVICE_STATE;
     st=v->pfnGetTopology(h,&top,&ops);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!ops || !ops->pfnGetNumPaths)return STATUS_INVALID_DEVICE_STATE;
     st=ops->pfnGetNumPaths(top,&n);
-    if(st!=STATUS_SUCCESS || !n)return st;
+    if(!NT_SUCCESS(st) || !n)return st;
     if(n!=1 || !fx_fixed_timing_valid(fixed))
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     if(!ops->pfnAcquireFirstPathInfo || !ops->pfnReleasePathInfo ||
@@ -368,20 +409,22 @@ NTSTATUS FerroxEnumerateFixedModes(DXGKCB_QUERYVIDPNINTERFACE query,
     default:return STATUS_INVALID_PARAMETER;
     }
     st=ops->pfnAcquireFirstPathInfo(top,&p);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!p)return STATUS_INVALID_DEVICE_STATE;
     path=*p;
     release=ops->pfnReleasePathInfo(top,p);
-    if(release!=STATUS_SUCCESS)return release;
+    if(!NT_SUCCESS(release))return release;
     if(!PathMatches(&path,fixed,0))return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     st=CheckSource(h,v,fixed,0,&sourcePinned);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     st=CheckTarget(h,v,fixed,0,&targetPinned);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(!scalingPivot && path.ContentTransformation.Scaling==D3DKMDT_VPPS_UNPINNED) {
         RtlZeroMemory(&path.ContentTransformation.ScalingSupport,
             sizeof(path.ContentTransformation.ScalingSupport));
-        path.ContentTransformation.ScalingSupport.Identity=1;update=1;
+        path.ContentTransformation.ScalingSupport.Identity=1;
+        if(fixed->firmware)path.ContentTransformation.ScalingSupport.Centered=1;
+        update=1;
     }
     if(!rotationPivot && path.ContentTransformation.Rotation==D3DKMDT_VPPR_UNPINNED) {
         RtlZeroMemory(&path.ContentTransformation.RotationSupport,
@@ -391,13 +434,61 @@ NTSTATUS FerroxEnumerateFixedModes(DXGKCB_QUERYVIDPNINTERFACE query,
     if(update && !ops->pfnUpdatePathSupportInfo)return STATUS_INVALID_DEVICE_STATE;
     if(!sourcePinned && !sourcePivot) {
         st=AssignFixedSource(h,v,fixed,0);
-        if(st!=STATUS_SUCCESS)return st;
+        if(!NT_SUCCESS(st))return st;
     }
     if(!targetPinned && !targetPivot) {
         st=AssignFixedTarget(h,v,fixed,0);
-        if(st!=STATUS_SUCCESS)return st;
+        if(!NT_SUCCESS(st))return st;
     }
     return update?ops->pfnUpdatePathSupportInfo(top,&path):STATUS_SUCCESS;
+}
+
+/* Topology shape only. Pinned details are checked when modes are enumerated
+ * and again on commit, so an intermediate VidPN is not refused early. */
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS FerroxCountPaths(DXGKCB_QUERYVIDPNINTERFACE query,D3DKMDT_HVIDPN h,SIZE_T *count)
+{
+    const DXGK_VIDPN_INTERFACE *v=NULL;
+    const DXGK_VIDPNTOPOLOGY_INTERFACE *ops=NULL;
+    D3DKMDT_HVIDPNTOPOLOGY top=0;
+    NTSTATUS st;
+    if(!query || !h || !count || KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
+    *count=0;
+    st=query(h,DXGK_VIDPN_INTERFACE_VERSION_V1,&v);
+    if(!NT_SUCCESS(st))return st;
+    if(!v || !v->pfnGetTopology)return STATUS_INVALID_DEVICE_STATE;
+    st=v->pfnGetTopology(h,&top,&ops);
+    if(!NT_SUCCESS(st))return st;
+    if(!ops || !ops->pfnGetNumPaths)return STATUS_INVALID_DEVICE_STATE;
+    return ops->pfnGetNumPaths(top,count);
+}
+
+/* Decide whether a functional VidPN lights the firmware path. No path or no
+ * pinned source is a valid request to turn it off. */
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS FerroxInspectCommit(DXGKCB_QUERYVIDPNINTERFACE query,D3DKMDT_HVIDPN h,
+    const FX_FIXED_PATH *fixed,int *active)
+{
+    const DXGK_VIDPN_INTERFACE *v=NULL;
+    FX_PATH_REQUEST path={0};
+    SIZE_T n=0;
+    unsigned count=0;
+    int pinned=0;
+    NTSTATUS st;
+    if(!active || !fx_fixed_timing_valid(fixed))return STATUS_INVALID_PARAMETER;
+    *active=0;
+    st=FerroxCountPaths(query,h,&n);
+    if(!NT_SUCCESS(st) || !n)return st;
+    st=query(h,DXGK_VIDPN_INTERFACE_VERSION_V1,&v);
+    if(!NT_SUCCESS(st))return st;
+    if(!v || !v->pfnAcquireSourceModeSet || !v->pfnReleaseSourceModeSet)
+        return STATUS_INVALID_DEVICE_STATE;
+    st=CheckSource(h,v,fixed,0,&pinned);
+    if(!NT_SUCCESS(st) || !pinned)return st;
+    st=FerroxInspectQualifiedVidPn(query,h,fixed,1,&path,&count);
+    if(!NT_SUCCESS(st))return st;
+    *active=fx_path_supported(fixed,&path,count) && count==1;
+    return *active?STATUS_SUCCESS:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
 }
 
 /* Candidate commit/visibility bridge, deliberately detached from live
@@ -414,7 +505,7 @@ NTSTATUS FerroxCommitFixedSession(DXGKCB_QUERYVIDPNINTERFACE query,
        !fx_display_ready(verified,InterlockedCompareExchange(reset,0,0)))
         return STATUS_DEVICE_NOT_READY;
     st=FerroxInspectQualifiedVidPn(query,h,&shadow->session.path,1,&path,&n);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(InterlockedCompareExchange(reset,0,0)) {
         fx_shadow_quarantine(shadow);return STATUS_DEVICE_NOT_READY;
     }
@@ -575,7 +666,7 @@ NTSTATUS FerroxOpenScanout(FX_NATIVE_SCANOUT *owner,const FX_FIXED_PATH *fixed,
     owner->storage=ExAllocatePool2(POOL_FLAG_NON_PAGED,bytes,'sxeF');
     if(!owner->storage)return STATUS_INSUFFICIENT_RESOURCES;
     st=FerroxMapQualifiedPost(&owner->session.frame,post,ranges,count,verified,reset);
-    if(st!=STATUS_SUCCESS)goto fail;
+    if(!NT_SUCCESS(st))goto fail;
     if(!fx_scanout_open(&owner->session,fixed,owner->storage,bytes) ||
        InterlockedCompareExchange(reset,0,0)) {
         st=STATUS_DEVICE_NOT_READY;goto fail;
@@ -596,7 +687,7 @@ NTSTATUS FerroxCommitScanout(FX_NATIVE_SCANOUT *owner,DXGKCB_QUERYVIDPNINTERFACE
        !fx_display_ready(verified,InterlockedCompareExchange(reset,0,0)) ||
        !owner->session.frame.owned)return STATUS_DEVICE_NOT_READY;
     st=FerroxInspectQualifiedVidPn(query,h,&owner->session.shadow.session.path,1,&path,&n);
-    if(st!=STATUS_SUCCESS)return st;
+    if(!NT_SUCCESS(st))return st;
     if(InterlockedCompareExchange(reset,0,0))goto quarantine;
     if(!fx_scanout_commit(&owner->session,&path,n))return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     if(!InterlockedCompareExchange(reset,0,0))return STATUS_SUCCESS;
