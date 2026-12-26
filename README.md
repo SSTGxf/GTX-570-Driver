@@ -1,5 +1,12 @@
 # Ferrox Graphics Driver
 
+<p align="center">
+  <img src="https://img.shields.io/badge/STATUS-Research-17b8a6?style=for-the-badge" alt="STATUS Research" />
+  <img src="https://img.shields.io/badge/GPU-GTX%20570-64748b?style=for-the-badge" alt="GPU GTX 570" />
+  <img src="https://img.shields.io/badge/OS-Windows-2563eb?style=for-the-badge" alt="OS Windows" />
+  <img src="https://img.shields.io/badge/CHIP-GF110-22c55e?style=for-the-badge" alt="CHIP GF110" />
+</p>
+
 Built for forgotten silicon.
 
 Independent Windows graphics driver research for EVGA GTX 570 (GF110/Fermi, 1.25 GB VRAM). The goal is to replace both NVIDIA kernel-mode and user-mode drivers, not wrap them.
